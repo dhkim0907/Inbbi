@@ -19,6 +19,7 @@ import 'features/splash/splash_page.dart';
 import 'features/auth/login_page.dart';
 import 'features/auth/auth_scope.dart';
 import 'features/auth/auth_session_service.dart';
+import 'features/auth/firebase_session_link.dart';
 import 'features/calendar/app_calendar_api.dart';
 import 'features/calendar/calendar_controller.dart';
 import 'features/calendar/calendar_scope.dart';
@@ -27,6 +28,25 @@ import 'features/calendar/google_calendar_auth.dart';
 import 'features/calendar/google_calendar_server_link.dart';
 import 'features/calendar/calendar_event_writer.dart';
 import 'features/calendar/calendar_sample_events.dart';
+
+Uri? _appApiBaseUrl(String value) {
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      !uri.path.endsWith('/')) {
+    return null;
+  }
+  if (uri.scheme == 'https' ||
+      (kDebugMode &&
+          uri.scheme == 'http' &&
+          (uri.host == 'localhost' || uri.host == '127.0.0.1'))) {
+    return uri;
+  }
+  return null;
+}
 
 class InbbiApp extends StatefulWidget {
   const InbbiApp({super.key});
@@ -59,18 +79,27 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
     _calendarSession = CalendarSession();
     _calendarAuth = GoogleSignInCalendarAuth();
     const calendarApiUrl = String.fromEnvironment('CALENDAR_API_URL');
-    final configuredCalendarUri = Uri.tryParse(calendarApiUrl);
-    final calendarBaseUrl =
-        configuredCalendarUri != null &&
-            configuredCalendarUri.path.endsWith('/') &&
-            (configuredCalendarUri.scheme == 'https' ||
-                (kDebugMode &&
-                    configuredCalendarUri.scheme == 'http' &&
-                    (configuredCalendarUri.host == 'localhost' ||
-                        configuredCalendarUri.host == '127.0.0.1')))
-        ? configuredCalendarUri
-        : null;
-    _auth = AuthSessionService(baseUrl: calendarBaseUrl);
+    final calendarBaseUrl = _appApiBaseUrl(calendarApiUrl);
+    const firebaseApiUrl = String.fromEnvironment('FIREBASE_AUTH_API_URL');
+    const firebaseEmulatorHost = String.fromEnvironment(
+      'FIREBASE_AUTH_EMULATOR_HOST',
+    );
+    final firebaseBaseUrl = firebaseApiUrl.isEmpty
+        ? calendarBaseUrl
+        : _appApiBaseUrl(firebaseApiUrl);
+    _auth = AuthSessionService(
+      baseUrl: calendarBaseUrl,
+      firebase:
+          calendarBaseUrl != null &&
+              firebaseBaseUrl != null &&
+              PushConfig.configured
+          ? FirebaseAuthSessionLink(
+              api: FirebaseCustomTokenApi(firebaseBaseUrl),
+              options: PushConfig.options,
+              emulatorHost: firebaseEmulatorHost,
+            )
+          : null,
+    );
     _authRefreshTimer = Timer.periodic(
       const Duration(minutes: 1),
       (_) => unawaited(_refreshAppSession()),
@@ -107,7 +136,7 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
       gateway: FirebasePushGateway(),
       notifications: _notifications,
       preferences: LocalPushPreferences(),
-      configured: PushConfig.configured,
+      configured: PushConfig.configured && firebaseEmulatorHost.isEmpty,
     );
     _realtime = NotificationRealtimeService(
       url: Uri.parse(

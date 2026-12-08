@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import '../../../core/firebase/firebase_app.dart';
 import 'push_config.dart';
 import 'push_inbox.dart';
 import 'push_payload.dart';
@@ -34,7 +34,7 @@ class FirebasePushGateway implements PushGateway {
   FirebaseMessaging get _messaging => FirebaseMessaging.instance;
   @override
   Future<void> initialize() async {
-    await Firebase.initializeApp(options: PushConfig.options);
+    await initializeInbbiFirebase(PushConfig.options);
     if (!await _messaging.isSupported()) throw UnsupportedError('push');
     if (!kIsWeb) {
       FirebaseMessaging.onBackgroundMessage(firebasePushBackgroundHandler);

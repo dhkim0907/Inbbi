@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "appEvents",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "endUtc", "order": "ASCENDING"},
+        {"fieldPath": "startUtc", "order": "ASCENDING"}
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

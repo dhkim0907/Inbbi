@@ -26,6 +26,7 @@ class ApiSettings:
     cookie_samesite: str = "lax"
     login_limit: int = 5
     login_window: int = 300
+    allowed_methods: tuple[str, ...] = ("GET", "POST")
 
     def __post_init__(self):
         if self.cookie_samesite not in ("strict", "lax", "none"):
@@ -99,7 +100,7 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None):
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
         allow_credentials=True,
-        allow_methods=["GET", "POST"],
+        allow_methods=list(settings.allowed_methods),
         allow_headers=["Content-Type", "Authorization"],
     )
     limiter = LoginLimiter(settings.login_limit, settings.login_window)

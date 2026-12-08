@@ -1,8 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // users/{uid}: Functions writes a profile with a createdAt timestamp.
-    // Functions verifies the Firebase identity and existing I-Class app session.
+    // Functions verifies the app session before accessing a user's profile,
+    // appEvents, notifications, notificationReceipts, notificationDevices,
+    // and notificationState. Client SDKs and direct REST have no access.
     match /{document=**} {
       allow read, write: if false;
     }

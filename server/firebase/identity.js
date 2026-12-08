@@ -83,6 +83,8 @@ function createIdentityBridge({ auth, firestore, serverTimestamp, env = process.
   }
 
   return {
+    resolveUserId,
+
     async exchange(authorization) {
       const uid = await resolveUserId(authorization);
       const customToken = await auth().createCustomToken(uid);

@@ -28,7 +28,7 @@ function fixtureUrl() {
 async function startFixture(t, sessionMe) {
   const fixture = spawn(process.env.INBBI_TEST_PYTHON || "python", [
     path.join(__dirname, "fixtures", "session_api.py"), sessionMe.port,
-  ], { stdio: "ignore", windowsHide: true });
+  ], { cwd: path.resolve(__dirname, "../.."), stdio: "ignore", windowsHide: true });
   let startFailure;
   fixture.on("error", (error) => {
     startFailure = error.code || "unknown";
@@ -101,13 +101,16 @@ async function login(sessionMe, loginId) {
   return { accessToken, refreshToken, userId };
 }
 
-async function issueFirebaseToken(accessToken) {
-  const response = await request(functionsApi + tokenPath, {
+async function issueFirebaseToken(accessToken, base = functionsApi, origin) {
+  const headers = bearer(accessToken);
+  if (origin) headers.Origin = origin;
+  const response = await request(base + tokenPath, {
     method: "POST",
-    headers: bearer(accessToken),
+    headers,
   });
   assert.equal(response.status, 200, "the bridge must issue a custom token");
   assert.ok(response.headers.get("cache-control")?.includes("no-store"));
+  if (origin) assert.equal(response.headers.get("access-control-allow-origin"), origin);
   const { customToken } = await response.json();
   assert.ok(typeof customToken === "string" && customToken.length > 0);
   const exchange = await request(`${authEmulator}/accounts:signInWithCustomToken?key=demo-key`, {
@@ -149,6 +152,71 @@ async function expectFirestoreDenied(uid, idToken) {
     body: { fields: { uid: { stringValue: uid } } },
   });
   assert.equal(write.status, 403, "direct Firestore write must be denied");
+}
+
+async function verifyWebSession(sessionMe) {
+  const origin = "http://127.0.0.1:8080";
+  const webPost = (route, body, cookie) => request(new URL(route, sessionMe), {
+    method: "POST",
+    headers: cookie ? { Origin: origin, Cookie: cookie } : { Origin: origin },
+    body,
+  });
+  function expectCredentialedCors(response) {
+    assert.equal(response.headers.get("access-control-allow-origin"), origin);
+    assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+  }
+  const authCookiePath = /;\s*Path=\/api\/v1\/auth(?:;|$)/i;
+
+  const preflight = await request(new URL("login", sessionMe), {
+    method: "OPTIONS",
+    headers: {
+      Origin: origin,
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers": "content-type",
+    },
+  });
+  assert.equal(preflight.status, 200);
+  expectCredentialedCors(preflight);
+
+  const loginResponse = await webPost("login", {
+    loginId: "fixture-student-a", password: "fixture-password",
+  });
+  assert.equal(loginResponse.status, 200);
+
+  async function readWebSession(response) {
+    expectCredentialedCors(response);
+    const body = await response.json();
+    assert.ok(typeof body.accessToken === "string" && body.accessToken.length > 0);
+    assert.ok(Number.isInteger(body.expiresIn) && body.expiresIn > 0);
+    assert.equal(Object.hasOwn(body, "refreshToken"), false);
+    const cookie = response.headers.get("set-cookie");
+    assert.ok(cookie?.startsWith("inbbi_refresh="), "refresh cookie must be present");
+    assert.ok(authCookiePath.test(cookie), "refresh cookie must be scoped to the auth API");
+    assert.ok(/;\s*HttpOnly(?:;|$)/i.test(cookie), "refresh cookie must be HttpOnly");
+    assert.ok(/;\s*SameSite=lax(?:;|$)/i.test(cookie), "refresh cookie must use SameSite=Lax");
+    assert.ok(!/;\s*Secure(?:;|$)/i.test(cookie), "local HTTP fixture must allow cookie updates");
+    return { accessToken: body.accessToken, cookie: cookie.split(";")[0] };
+  }
+
+  const initial = await readWebSession(loginResponse);
+  const refresh = await webPost("refresh", {}, initial.cookie);
+  assert.equal(refresh.status, 200);
+  const rotated = await readWebSession(refresh);
+  assert.ok(rotated.cookie !== initial.cookie, "refresh must rotate the cookie");
+  const idToken = await issueFirebaseToken(rotated.accessToken, sessionMe.origin, origin);
+  const profile = await readProfile(rotated.accessToken, idToken);
+  assert.equal(profile.status, 200);
+  await profile.json();
+
+  const logout = await webPost("logout", {}, rotated.cookie);
+  assert.equal(logout.status, 204);
+  expectCredentialedCors(logout);
+  const clearedCookie = logout.headers.get("set-cookie") ?? "";
+  assert.ok(authCookiePath.test(clearedCookie), "logout must clear the cookie at the auth path");
+  assert.ok(/;\s*Max-Age=0(?:;|$)/i.test(clearedCookie),
+    "logout must clear the refresh cookie");
+  await expectError(await webPost("refresh", {}, rotated.cookie), 401, "invalid_credentials");
+  await expectError(await readProfile(rotated.accessToken, idToken), 401, "invalid_credentials");
 }
 
 test("Firebase identity endpoints enforce the browser origin allowlist", async () => {
@@ -221,4 +289,5 @@ test("Firebase bridge preserves FastAPI identity and keeps Firestore server-only
       headers: bearer(first.accessToken),
     }), 401, "invalid_credentials");
     await expectOwnProfile(second, secondToken);
+    await t.test("Flutter web cookie lifecycle works with Firebase", () => verifyWebSession(sessionMe));
   });

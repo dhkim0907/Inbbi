@@ -1,5 +1,72 @@
 # I-Class 로그인 모듈
 
+## 프런트 개발용 로컬 인증·Firebase
+
+가상 계정으로 기존 로그인·세션과 Firebase 프로필 API를 확인할 수 있다. 저장소 루트에서 Python 의존성을 설치한 뒤 아래 명령을 각 터미널에서 실행한다. Firebase 에뮬레이터에는 Node.js 22, Java 21 이상과 Firebase CLI가 필요하다.
+
+1. 모의 I-Class 세션 서버를 실행한다. Firebase Auth 에뮬레이터 설정을 새로고침 후에도 복원하려면 Flutter 웹 출처를 `localhost`로 지정한다.
+
+   ```powershell
+   .venv/Scripts/python.exe server/firebase/fixtures/session_api.py 5010 --web-host localhost
+   ```
+
+2. Firebase 에뮬레이터를 실행한다.
+
+   ```powershell
+   npm.cmd --prefix server/firebase ci
+   $env:INBBI_SESSION_API_URL = 'http://127.0.0.1:5010/api/v1/auth/me'
+   $env:INBBI_FIREBASE_ALLOWED_ORIGINS = 'http://localhost:8080'
+   firebase emulators:start --only functions,auth,firestore --project demo-inbbi
+   ```
+
+3. Flutter 웹을 디버그 모드로 실행한다. 웹과 앱 API 주소에 모두 `localhost`를 사용한다. 가상 계정은 `fixture-student-a`와 `fixture-student-b`이고 공통 테스트 비밀번호는 `fixture-password`다.
+
+   ```powershell
+   flutter run -d chrome --web-hostname=localhost --web-port=8080 --dart-define=CALENDAR_API_URL=http://localhost:5010/
+   ```
+
+   로컬 Firebase 로그인까지 확인하려면 같은 Flutter 명령에 다음 값을 추가한다.
+
+   ```text
+   --dart-define=FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1
+   --dart-define=FIREBASE_PROJECT_ID=demo-inbbi
+   --dart-define=FIREBASE_API_KEY=demo-key
+   --dart-define=FIREBASE_APP_ID=1:123456789:web:0123456789abcdef
+   --dart-define=FIREBASE_MESSAGING_SENDER_ID=123456789
+   ```
+
+   Firebase 로그인은 I-Class 세션 발급 또는 복원 후 자동으로 진행된다. 서버 주소를 따로 사용하는 환경은 `FIREBASE_AUTH_API_URL`에 Functions 기본 URL을 지정한다. 생략 시 `CALENDAR_API_URL`의 토큰 교환 경로를 사용한다. Firebase 장애 시 기존 앱 세션으로 계속 사용하며 다음 세션 확인 때 재시도한다.
+
+로그인 후 새로고침으로 세션 복원을 확인하고, 로그아웃 후 새로고침으로 로그인 화면 복귀를 확인한다. 웹 포트를 변경하면 세션 서버와 Flutter의 `--web-port`, Functions의 `INBBI_FIREBASE_ALLOWED_ORIGINS`를 같은 포트로 지정한다. 모의 세션 서버를 재시작하면 세션과 가상 계정의 사용자 키가 새로 생성된다.
+
+Firebase Functions 기본 URL은 `http://127.0.0.1:5001/demo-inbbi/us-central1/api`다. Flutter는 앱 Bearer를 `POST /api/v1/auth/firebase/token`에 보내고, 받은 `customToken`으로 같은 프로젝트의 Firebase Auth에 로그인한다. `GET /api/v1/firebase/profile`을 별도로 확인하려면 앱의 `Authorization: Bearer <accessToken>`과 Firebase의 `X-Firebase-ID-Token`을 함께 보낸다. 본인은 `{uid, createdAt}`를 받으며 교차 사용자 요청은 403, 로그아웃한 앱 세션은 401을 받는다.
+
+### 앱 일정과 알림 REST
+
+모의 세션 서버의 `http://localhost:5010/`는 기존 인증과 아래 Firebase API를 같은 기본 URL에서 제공한다. Functions는 각 요청의 앱 Bearer를 FastAPI에서 확인한 뒤 해당 사용자의 Firestore 경로만 조회한다. 운영의 공용 API 주소에서도 아래 경로와 Firebase 토큰 교환 경로를 Functions로 전달하고 기존 `/api/v1/auth/login`, `refresh`, `logout`, `me`는 FastAPI에 연결해야 한다.
+
+| 메서드와 경로 | 동작 |
+| --- | --- |
+| GET `/api/v1/calendar/events` | `timeMin`, `timeMax`, 선택 `cursor`로 겹치는 앱 일정 조회 |
+| POST `/api/v1/calendar/app-events` | 앱 일정 생성 |
+| PATCH·DELETE `/api/v1/calendar/app-events/{id}` | 현재 사용자의 일정 수정·삭제 |
+| GET `/api/v1/notifications` | 선택 `cursor` 이후의 알림 페이지 조회 |
+| POST `/api/v1/notifications/{eventId}/receipts` | `listed` 또는 `opened` 확인 상태 저장 |
+| PUT·DELETE `/api/v1/devices/{deviceId}/fcm-token` | 해당 사용자의 기기 토큰 등록·해제 |
+| PUT `/api/v1/notification-preferences` | 해당 사용자의 `enabledKinds` 저장 |
+
+일정 조회는 최대 62일, 페이지당 100건으로 제한한다. 겹침은 `start < timeMax && end > timeMin`으로 판단한다. 종일 일정의 날짜는 한국 시간대의 자정 기준으로 비교하고, 응답에는 날짜와 배타적 종료일을 그대로 반환한다. 조회에 필요한 [Firestore 복합 인덱스](../firestore.indexes.json)는 에뮬레이터와 운영 설정에 포함한다.
+
+알림 목록은 사용자별로 증가하는 순서에 따라 전달한다. 같은 이벤트의 동일하거나 낮은 버전은 서버 등록 시 무시하고, 늦게 도착한 `listed` 확인은 `opened`를 되돌리지 않는다. 알림 등록은 서버 내부 `enqueue`를 사용한다. 이번 범위는 앱 일정과 알림 REST이며, Google 일정 동기화·WebSocket·실제 FCM 발송은 후속 작업이다.
+
+자동 통합 검증에서는 위의 상시 실행 서버를 종료한 뒤 `$env:INBBI_FIREBASE_ALLOWED_ORIGINS = 'http://127.0.0.1:8080'`와 `$env:INBBI_TEST_PYTHON = '.venv/Scripts/python.exe'`를 지정하고 아래 명령을 실행한다. 테스트가 모의 I-Class 서버를 시작하고 종료한다.
+
+```powershell
+firebase emulators:exec --only functions,auth,firestore --project demo-inbbi "npm.cmd --prefix server/firebase run test:emulator"
+```
+
+통합 테스트 스크립트는 일정·알림과 인증을 순차 검증한다. 두 테스트가 같은 포트의 모의 세션 서버를 사용한다.
+
 ## 앱 인증 API 실행
 
 `server/`는 현재 FastAPI 인증 API와 SQLAlchemy 영속 세션을 포함한다. 기존 Flutter JSON 계약과 UI를 유지한다. 저장소 루트의 Windows 실행 예:
