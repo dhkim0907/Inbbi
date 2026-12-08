@@ -48,6 +48,8 @@ CLAUDE.md
 # Local push configuration and test credentials
 config/*.local.json
 .secrets/
+/firebase-debug*.log
+/firestore-debug*.log
 .venv/
 __pycache__/
 # Widget Preview related

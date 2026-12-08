@@ -1,0 +1,4 @@
+{$INBBI_DOMAIN} {
+    # No access log: account credentials and tokens must never be logged.
+    reverse_proxy api:8766
+}

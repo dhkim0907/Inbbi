@@ -7,11 +7,14 @@ cd "$repo_root"
 
 usage() {
   cat <<'EOF'
-사용법: bash tool/verify.sh [all|calendar|notices|notifications|auth|settings|push-server]
+사용법: bash tool/verify.sh [all|calendar|notices|notifications|auth|settings|push-server|server|server-postgres|server-firebase]
 
 기본값 all: Dart 서식 확인, Flutter 정적 분석, 전체 Flutter 테스트
 기능 선택: 전체 Dart 서식 확인·정적 분석 후 해당 기능 테스트
 push-server: 실제 전송 없이 Python 푸시 서버 테스트 (별도 의존성 필요)
+server: 학교 계정 제출 없이 앱 서버 모의·세션 API 테스트 (.venv 우선)
+server-postgres: INBBI_TEST_POSTGRES_CONFIG에 지정한 별도 테스트 PostgreSQL 검증
+server-firebase: Firebase HTTP 라우팅 단위 테스트
 
 서식을 자동 수정하거나 실제 계정에 연결하지 않습니다.
 EOF
@@ -31,6 +34,28 @@ case "$target" in
   notifications) test_paths=(test/features/notification) ;;
   auth) test_paths=(test/features/auth) ;;
   settings) test_paths=(test/features/settings) ;;
+  server-firebase)
+    npm --prefix server/firebase test
+    exit 0
+    ;;
+  server|server-postgres)
+    server_pattern='test_*.py'
+    if [[ "$target" == server-postgres ]]; then
+      if [[ -z "${INBBI_TEST_POSTGRES_CONFIG:-}" ]]; then
+        echo '별도 테스트 DB 설정 파일 경로를 INBBI_TEST_POSTGRES_CONFIG에 지정하세요.' >&2
+        exit 2
+      fi
+      server_pattern='test_postgres_sessions.py'
+    fi
+    if [[ -x .venv/bin/python ]]; then
+      .venv/bin/python -m unittest discover -s server/tests -p "$server_pattern" -v
+    elif [[ -f .venv/Scripts/python.exe ]]; then
+      .venv/Scripts/python.exe -m unittest discover -s server/tests -p "$server_pattern" -v
+    else
+      python3 -m unittest discover -s server/tests -p "$server_pattern" -v
+    fi
+    exit 0
+    ;;
   push-server)
     python3 -m unittest discover -s tool/push_server -p 'test_*.py' -v
     exit 0

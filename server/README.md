@@ -1,0 +1,107 @@
+# I-Class 로그인 모듈
+
+## 앱 인증 API 실행
+
+`server/`는 현재 FastAPI 인증 API와 SQLAlchemy 영속 세션을 포함한다. 기존 Flutter JSON 계약과 UI를 유지한다. 저장소 루트의 Windows 실행 예:
+
+```powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r server/requirements.lock.txt
+# 해당 버전 Chromium이 이미 설치돼 있으면 생략
+.venv/Scripts/python.exe -m playwright install chromium
+.venv/Scripts/python.exe -m server.inbbi_server.main --init-local-config
+.venv/Scripts/python.exe -m server.inbbi_server.main
+```
+
+초기화는 무작위 identityKey를 `config/server.local.json`에 한 번만 저장하고 값을 출력하거나 기존 설정을 덮어쓰지 않는다. 로컬 DB `.secrets/inbbi-auth.sqlite`와 설정은 Git 제외 대상이다. 기본 주소 `127.0.0.1:8766`, 접근 로그 비활성, 종료 Ctrl+C. 다른 설정은 `--config` 또는 `INBBI_SERVER_CONFIG`로 지정한다. 로컬 설정은 HTTP loopback·SQLite·비Secure 쿠키를 명시 허용하며 운영에 재사용하지 않는다.
+
+| 경로 | 역할 |
+|---|---|
+| POST `/api/v1/auth/login` | `{loginId,password}` 학교 인증 후 앱 세션 발급 |
+| POST `/api/v1/auth/refresh` | 네이티브 refreshToken 또는 웹 HttpOnly 쿠키 회전 |
+| POST `/api/v1/auth/logout` | 해당 family 폐기, access도 거절 |
+| GET `/api/v1/auth/me` | Bearer로 불투명 앱 userId 확인 |
+| GET `/healthz` | 상태 확인 |
+
+인증에 성공한 exact I-Class 입력 아이디를 HMAC-SHA256 앱 사용자 키로 연결한다. 원시 아이디·비밀번호·학교 세션은 저장하지 않는다. 학교 내부 숫자 ID를 확보한 것은 아니다. 계정 별칭·대소문자·학교 계정 재할당 정책은 별도 확인해야 한다. identityKey 교체는 사용자 매핑을 바꾸므로 보관·복구가 필요하다.
+
+access는 15분, refresh는 최초 로그인부터 7일이다. 일회용 refresh 회전·재사용 시 family 폐기·로그아웃을 제공하고 DB에는 토큰 SHA256만 저장한다. 이전 access는 정상 회전 후 자신의 만료까지 유지되며 로그아웃·재사용 감지 시 모두 거절된다. 초기 테이블은 create_all이므로 스키마 변경 마이그레이션과 만료 레코드 정리는 운영 전에 준비한다.
+
+웹은 allowlist Origin과 HttpOnly 쿠키를 사용하고 JSON refreshToken을 반환하지 않는다. Origin 없는 쿠키 갱신은 거절한다. 네이티브는 기존 JSON refreshToken 계약을 사용한다. 웹은 같은 사이트 HTTPS를 권장하며 교차 사이트는 Secure+SameSite=None 및 브라우저 정책을 별도 검증한다.
+
+```sh
+.venv/Scripts/python.exe -m unittest discover -s server/tests -p "test_*.py" -v
+bash tool/verify.sh server
+# 실행 중인 서버에 테스트 계정으로 실제 HTTP 수명 검사 (사용자 숨김 입력)
+.venv/Scripts/python.exe -m server.inbbi_server.check_auth_api
+```
+
+HTTP 진단은 로그인·me·refresh·로그아웃·폐기를 검사하고 불리언 결과만 `config/auth-api-check.local.json`에 저장한다. 비밀번호·토큰을 출력하지 않으며 실패 시 알려진 refresh로 best-effort 폐기를 시도한다. 통신 불가 또는 최초 토큰 응답 미수령이면 폐기를 보장하지 못한다.
+
+운영 설정은 PostgreSQL URL(`postgresql+psycopg://...`), 32바이트 이상 identityKey, HTTPS 출처와 Secure 쿠키를 요구한다. 비밀 DB URL은 설정 파일/비밀 관리로 주입하고 명령행·로그에 넣지 않는다. limiter가 프로세스별이므로 현재 단일 worker를 사용한다. 프록시 IP 신뢰·공유 제한, TLS·백업·마이그레이션·만료 정리·복구는 공개 전 검증 대상이다. Playwright 1.57.0은 기존 Windows 검증 버전이며 Ubuntu 26.04/ARM 지원 SDK·브라우저로 갱신하고 재검증하는 작업은 배포 게이트다. Oracle 자원·실제 PostgreSQL·Ubuntu 배포는 아직 미실행이다.
+
+## 로컬 실제 로그인 진단
+
+### 자동 로그인 여부 확인
+
+실계정 진단에서 I-Class 출처 유지·로그인 폼 없음·로그아웃 링크 존재가 새로고침 전후 일치했다. 사용자 ID 후보는 발견되지 않았다. 로그인 여부 확인과 앱 사용자 식별을 분리한다.
+
+```sh
+python -m server.inbbi_server.check_iclass --auto-check --save-report
+```
+
+계정 숨김 입력 후 사용자 성공 판정 입력 없이 위 신호를 자동 확인하고 새로고침 후 재검사한다. `login_check.status=login_confirmed`는 학교 사이트 로그인 신호의 확인이며 user_id가 없고 앱 토큰을 발급하지 않는다. 실패·추가 인증 화면의 실제 구조를 아직 검증하지 않았으므로 성공 조건을 만족하지 않으면 indeterminate다. 판정 불가는 비0 종료다. 원시 비밀번호 오류를 추측해 invalid_credentials로 반환하지 않는다.
+
+운영 어댑터의 기본 probe는 여전히 보수적인 indeterminate다. 명시적으로 `probe=confirm_login`을 주입한 경우에만 로그인 여부 확인을 사용한다. 안정적인 앱 사용자 키, 권한·세션 저장·갱신 정책은 다음 단계에서 확정한다.
+
+식별자 후보 확인 단계에서는 다음 명령을 사용한다.
+
+```sh
+python -m server.inbbi_server.check_iclass --identity-check --save-report
+```
+
+성공 화면에서 s를 입력하면 사용자 메뉴의 본인 프로필 후보와 알림 영역의 사용자 ID 후보를 메모리에서 비교하고, 새로고침 후 동일 여부를 검사한다. 전체 강의·학생 프로필 링크에서 ID를 선택하지 않는다. 후보 위치가 실제 현재 사용자 ID인지 아직 확인되지 않았으므로 운영 인증은 계속 비활성이다. 값이 없거나 충돌하면 후보 검사를 통과하지 않는다.
+
+`--save-report`는 아이디·비밀번호·원시 사용자 ID 없이 불리언 결과와 허용된 후보 소스 이름만 `config/iclass-check.local.json`에 저장한다. 이 파일은 기존 `config/*.local.json` 규칙으로 Git에서 제외된다. 이후 에이전트는 터미널이나 비밀을 읽지 않고 이 결과만 확인할 수 있다. 실제 사용자 ID를 노출하지 않으며 ID의 안정성·의미와 실제 실패 시나리오까지 검증되기 전 앱 토큰을 발급하지 않는다.
+
+저장소 루트의 사용자 터미널에서 실행한다. 아이디·비밀번호는 숨김 입력이며 명령행 인자·환경 변수·파일로 받지 않는다. `DEBUG`, `PWDEBUG`를 해제하고 테스트 계정을 사용한다.
+
+```sh
+python -m pip install -r server/requirements.txt
+python -m playwright install chromium
+python -m server.inbbi_server.check_iclass --check
+python -m server.inbbi_server.check_iclass
+```
+
+2026-10-20에는 Playwright 1.63.0과 설치된 Edge로 공개 로그인 폼 접근을 확인했다. 해당 버전의 Chromium 다운로드는 CDN 시간 초과로 완료하지 못했다. Ubuntu 26.04 컨테이너 실행은 아직 확인하지 않았다. 설치된 Chrome/Edge를 쓰려면 `--channel chrome` 또는 `--channel msedge`를 추가할 수 있다.
+
+일반 실행은 브라우저를 열고 테스트 계정의 아이디·비밀번호를 터미널에서 받는다. 각 입력 후 Enter를 누른다. 제출 후 화면을 확인하고 터미널에서 s(성공), f(계정 오류), a(추가 인증), u(불명)를 선택한다. 계정 오류 시험은 의도적으로 반복하지 않는다. 추가 인증·CAPTCHA가 나오면 우회하지 말고 a로 기록한다.
+
+출력 JSON은 사용자 관찰과 `trusted_origin`, `login_form`, `logout_link`, `profile_link` 존재 여부만 포함한다. 사용자 이름·아이디·전체 URL·쿠키·화면 본문·스크린샷·트레이스는 저장하지 않는다. 링크 플래그는 후보 증거이며 로그인 성공 증명이 아니다. `automatic_authentication_verified`는 항상 false다. 이 진단에서 앱 토큰을 발급하지 않는다. 결과 JSON만 공유해도 되며 비밀번호나 원본 화면 전체는 공유하지 않는다.
+
+--check는 계정 입력 없이 공개 페이지 접근과 폼 존재 여부를 확인한다. 대화형 진단은 사용자가 진행해야 하므로 에이전트의 자동 검사와 구분한다. 결과가 불명확하면 추가 개인 데이터 수집 없이 성공 판정에 필요한 요소를 좁혀 조사한다.
+
+아래는 초기 로그인 어댑터·진단 단계의 기록이다. 운영 배포는 아직 미완료이며 Flutter UI는 변경하지 않았다.
+
+```sh
+python -m unittest discover -s server/tests -p "test_*.py" -v
+```
+
+2026-10-19 비로그인 브라우저에서 `https://learn.inha.ac.kr/login.php`의 폼을 확인했다. 아이디 `#input-username`, 비밀번호 `#input-password`, 제출 `input[name="loginbutton"][type="submit"]`, action `https://learn.inha.ac.kr/login/index.php`, method POST였다. 계정은 입력·제출하지 않았다. 별도 웹 조회에서는 통합인증 서버로 이동한 결과도 있어 경로 차이를 고려해야 한다.
+
+`IClassLogin`은 실행 중인 `playwright.async_api`의 Browser와 결과 판정 함수 `probe`를 받는다. 요청마다 context를 새로 만들고 완료·실패·취소 시 정리한다. context 상태·비밀번호·예외 원문을 저장하지 않는다. 사용자 식별자는 로그인 후 확인한 값만 사용한다.
+
+기본 probe는 `indeterminate`를 반환한다. 실제 로그인 후 화면·사용자 식별자·잘못된 비밀번호 및 추가 인증 화면을 확인하지 않았으므로 성공·실패 셀렉터를 추정하지 않았다. URL 변화만으로 토큰을 발급하지 않는다. 동시 실행 기본값은 2, 브라우저 작업 제한은 10초, 정리는 최대 3초다. 앱의 15초 제한을 고려하되 실제 응답 시간은 실환경에서 검증해야 한다.
+
+후속 작업: 테스트 계정으로 성공·실패 증거 확인, probe 구현, 실제 Playwright 버전·Chromium 의존성 및 Ubuntu 26.04/Oracle 아키텍처 호환 확인, HTTP API와 세션 저장·갱신·폐기, 요청 빈도 제한, 테스트 DB·배포 설정. 현재 동시 실행 한도는 프로세스 내부 제한이며 사용자/IP별 속도 제한을 대체하지 않는다. CAPTCHA·추가 인증은 우회하지 않고 별도 결과로 처리한다.
+
+
+## PostgreSQL 및 Ubuntu 배포 준비 (2026-10-20)
+
+[배포 안내](deploy/README.md)에 Ubuntu 26.04 컨테이너, Oracle 가입 전 준비, 설정 생성, 명시 마이그레이션, 백업·별도 DB 복구 절차를 정리했다. 실제 Oracle 계정과 VM은 아직 없다. Docker 빌드·실제 PostgreSQL·Ubuntu 권한·HTTPS·백업 복구는 해당 환경에서 검증해야 한다.
+
+운영 API는 스키마를 자동 변경하지 않는다. 새 DB는 `python -m server.inbbi_server.database upgrade --config PATH`, 상태 확인은 `check --config PATH`, 만료 데이터 정리는 `cleanup --config PATH`로 수행한다. 기존 버전 표가 없는 DB는 먼저 백업하고 `upgrade --config PATH --adopt-existing`으로 구조를 확인한 후 명시적으로 편입한다. 기존 로컬 DB는 이번 작업에서 변경하지 않았다.
+
+Windows에서 Chromium 설치가 불가능하고 Edge가 설치돼 있다면 로컬 개발에만 `.venv/Scripts/python.exe -m server.inbbi_server.main --browser-channel msedge`를 사용할 수 있다. 운영 컨테이너는 버전이 일치하는 번들 Chromium을 사용한다.
+
+실제 PostgreSQL 통합 검사는 배포 안내의 별도 테스트 DB를 준비한 다음 `INBBI_TEST_POSTGRES_CONFIG`에 비밀 설정 파일 경로를 지정하고 `bash tool/verify.sh server-postgres`로 실행한다. 환경을 지정하지 않은 일반 검사에서 PostgreSQL 검사는 skip으로 구분된다.

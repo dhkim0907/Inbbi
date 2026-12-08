@@ -31,6 +31,11 @@ Inbbi는 Android, iOS, 웹을 지원하는 Flutter 애플리케이션입니다. 
 
 ## 하네스 기반 개발
 
+<!-- codex-harness:domain:start -->
+서버 모듈 개발·수정·부분 재실행은 [.agents/skills/inbbi-server-orchestrator/SKILL.md](.agents/skills/inbbi-server-orchestrator/SKILL.md)를 따릅니다.
+하네스 자체 구축·점검은 [.agents/skills/harness/SKILL.md](.agents/skills/harness/SKILL.md)를 따릅니다. 서버 담당 작업에서는 기존 Flutter UI를 보존합니다.
+<!-- codex-harness:domain:end -->
+
 - 작업 절차와 기능별 코드·검증 지도는 [docs/harness_engineering.md](docs/harness_engineering.md)를 따릅니다.
 - 여러 단계의 작업은 [작업 템플릿](docs/tasks/TEMPLATE.md)으로 범위와 완료 조건을 기록합니다.
 - 공통 검증 진입점은 `bash tool/verify.sh`입니다. 기능 검증 옵션과 실제 계정·기기 검증의 구분은 하네스 문서를 확인합니다.

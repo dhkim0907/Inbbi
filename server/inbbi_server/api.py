@@ -1,0 +1,232 @@
+"""Flutter 인증 계약과 학교 로그인 어댑터 사이의 HTTP 경계."""
+
+import hashlib
+import json
+import time
+from collections import OrderedDict, deque
+from dataclasses import dataclass
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from .iclass_login import LoginStatus
+from .sessions import InvalidSession
+
+
+COOKIE = "inbbi_refresh"
+COOKIE_PATH = "/api/v1/auth"
+
+
+@dataclass(frozen=True)
+class ApiSettings:
+    allowed_origins: tuple[str, ...] = ()
+    secure_cookies: bool = True
+    cookie_samesite: str = "lax"
+    login_limit: int = 5
+    login_window: int = 300
+
+    def __post_init__(self):
+        if self.cookie_samesite not in ("strict", "lax", "none"):
+            raise ValueError("Invalid cookie policy")
+        if self.cookie_samesite == "none" and not self.secure_cookies:
+            raise ValueError("SameSite none requires secure cookies")
+        if self.login_limit < 1 or self.login_window < 1:
+            raise ValueError("Invalid rate limit")
+        if "*" in self.allowed_origins:
+            raise ValueError("Explicit origins required")
+
+
+class InputError(Exception):
+    pass
+
+
+def error(code, status):
+    return JSONResponse({"error": code}, status_code=status)
+
+
+async def read_body(request):
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > 8192:
+            raise InputError()
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise InputError()
+    try:
+        value = json.loads(data)
+    except (ValueError, UnicodeError):
+        raise InputError() from None
+    if not isinstance(value, dict):
+        raise InputError()
+    return value
+
+
+class LoginLimiter:
+    """프로세스별 제한. 분산 배포는 공유 limiter로 대체해야 한다."""
+
+    def __init__(self, limit, window):
+        self.limit, self.window = limit, window
+        self.entries = OrderedDict()
+
+    def allow(self, client, account):
+        now = time.monotonic()
+        # 원시 계정은 제한 상태에도 보관하지 않는다.
+        digest = hashlib.sha256(account.encode("ascii")).hexdigest()
+        keys = (("client", client), ("account", client, digest))
+        for key in keys:
+            times = self.entries.get(key, deque())
+            while times and times[0] <= now - self.window:
+                times.popleft()
+            if len(times) >= self.limit:
+                return False
+        if len(self.entries) >= 20000:
+            for key in list(self.entries):
+                times = self.entries[key]
+                if not times or times[-1] <= now - self.window:
+                    del self.entries[key]
+            if len(self.entries) >= 20000:
+                return False
+        for key in keys:
+            self.entries.setdefault(key, deque()).append(now)
+        return True
+
+
+def create_app(authenticator, store, settings: ApiSettings, lifespan=None):
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "Authorization"],
+    )
+    limiter = LoginLimiter(settings.login_limit, settings.login_window)
+
+    @app.middleware("http")
+    async def boundary(request, call_next):
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in settings.allowed_origins:
+            response = error("forbidden", 403)
+        else:
+            try:
+                response = await call_next(request)
+            except Exception:
+                # 제공자/DB 예외에 비밀번호·토큰이 포함될 수 있다.
+                response = error("unavailable", 503)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
+
+    def token_response(pair, web):
+        value = {"accessToken": pair.access_token, "expiresIn": pair.expires_in}
+        if not web:
+            value["refreshToken"] = pair.refresh_token
+        response = JSONResponse(value)
+        if web:
+            response.set_cookie(
+                COOKIE, pair.refresh_token, httponly=True,
+                secure=settings.secure_cookies, samesite=settings.cookie_samesite,
+                path=COOKIE_PATH,
+            )
+        return response
+
+    async def refresh_token(request):
+        data = await read_body(request)
+        if set(data) - {"refreshToken"}:
+            raise InputError()
+        web = request.headers.get("origin") is not None
+        if web:
+            if "refreshToken" in data:
+                raise InputError()
+            token = request.cookies.get(COOKIE)
+        else:
+            if COOKIE in request.cookies:
+                return None, False, error("forbidden", 403)
+            token = data.get("refreshToken")
+        if not isinstance(token, str) or not token or len(token) > 512:
+            return None, web, error("invalid_credentials", 401)
+        return token, web, None
+
+    @app.get("/healthz")
+    async def health():
+        return {"status": "ok"}
+
+    @app.post("/api/v1/auth/login")
+    async def login(request: Request):
+        try:
+            data = await read_body(request)
+            account, password = data.get("loginId"), data.get("password")
+            if (set(data) != {"loginId", "password"}
+                    or not isinstance(account, str) or not account
+                    or len(account) > 256 or not account.isascii()
+                    or any(ord(char) < 33 or ord(char) > 126 for char in account)
+                    or not isinstance(password, str) or not password or len(password) > 1024):
+                raise InputError()
+        except InputError:
+            return error("invalid_input", 400)
+        client = request.client.host if request.client else "unknown"
+        if not limiter.allow(client, account):
+            response = error("busy", 429)
+            response.headers["Retry-After"] = str(settings.login_window)
+            return response
+        result = await authenticator.login(account, password)
+        if result.status in (LoginStatus.LOGIN_CONFIRMED, LoginStatus.AUTHENTICATED):
+            pair = await run_in_threadpool(store.issue, account)
+            return token_response(pair, request.headers.get("origin") is not None)
+        statuses = {
+            LoginStatus.INVALID_CREDENTIALS: ("invalid_credentials", 401),
+            LoginStatus.INVALID_INPUT: ("invalid_input", 400),
+            LoginStatus.BUSY: ("busy", 429),
+            LoginStatus.ADDITIONAL_AUTH_REQUIRED: ("additional_auth_required", 409),
+        }
+        code, status = statuses.get(result.status, ("unavailable", 503))
+        return error(code, status)
+
+    @app.post("/api/v1/auth/refresh")
+    async def refresh(request: Request):
+        try:
+            token, web, failure = await refresh_token(request)
+            if failure is not None:
+                return failure
+            pair = await run_in_threadpool(store.rotate, token)
+            return token_response(pair, web)
+        except InputError:
+            return error("invalid_input", 400)
+        except InvalidSession:
+            return error("invalid_credentials", 401)
+
+    @app.post("/api/v1/auth/logout")
+    async def logout(request: Request):
+        try:
+            token, web, failure = await refresh_token(request)
+            if failure is not None:
+                # 없는 토큰의 로그아웃은 멱등이지만 CSRF 거절은 유지한다.
+                if failure.status_code != 401:
+                    return failure
+            else:
+                await run_in_threadpool(store.revoke, token)
+            response = Response(status_code=204)
+            if web:
+                response.delete_cookie(
+                    COOKIE, path=COOKIE_PATH, secure=settings.secure_cookies,
+                    httponly=True, samesite=settings.cookie_samesite,
+                )
+            return response
+        except InputError:
+            return error("invalid_input", 400)
+
+    @app.get("/api/v1/auth/me")
+    async def me(request: Request):
+        header = request.headers.get("authorization", "")
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() != "bearer" or not token or len(token) > 512:
+            return error("invalid_credentials", 401)
+        try:
+            user = await run_in_threadpool(store.authenticate, token)
+            return {"userId": user}
+        except InvalidSession:
+            return error("invalid_credentials", 401)
+
+    return app

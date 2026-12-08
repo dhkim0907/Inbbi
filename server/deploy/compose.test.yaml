@@ -1,0 +1,27 @@
+name: inbbi-postgres-test
+services:
+  db-test:
+    image: postgres:17-bookworm
+    entrypoint: [bash, /opt/inbbi/db-entrypoint.sh]
+    command: [postgres]
+    volumes:
+      - ./db-entrypoint.sh:/opt/inbbi/db-entrypoint.sh:ro
+    environment:
+      POSTGRES_DB: inbbi_test
+      POSTGRES_USER: inbbi_test
+      POSTGRES_PASSWORD_FILE: /run/inbbi/postgres-admin-password
+      INBBI_DB_PASSWORD_SOURCE: /run/secrets/postgres_test_password
+    secrets: [postgres_test_password]
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /run/inbbi
+      - /var/lib/postgresql/data:size=512m
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U inbbi_test -d inbbi_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+secrets:
+  postgres_test_password:
+    file: ../../.secrets/postgres-test/password
