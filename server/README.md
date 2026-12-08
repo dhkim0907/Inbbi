@@ -1,5 +1,68 @@
 # I-Class 로그인 모듈
 
+## 프런트용 수강 목록 API
+
+앱 로그인 성공 직후 같은 I-Class 브라우저 세션에서 로그인 사용자의 수강 목록을 읽는다. 프런트는 기존 앱 Bearer로 `GET /api/v1/courses`를 호출한다. 로컬 모의 서버도 같은 경로를 제공한다. `fixture-student-a`는 두 강좌를, `fixture-student-b`는 빈 수강 목록을 반환한다.
+
+```json
+{
+  "status": "ready",
+  "collectedAt": "2026-12-08T12:00:00Z",
+  "items": [
+    {
+      "id": "101",
+      "title": "웹 프로그래밍 (테스트)",
+      "url": "https://learn.inha.ac.kr/course/view.php?id=101",
+      "progress": 40
+    }
+  ]
+}
+```
+
+| 응답 | 프런트 처리 |
+| --- | --- |
+| `ready` | 목록 표시. `items: []`이면 수강 목록이 비어 있음 |
+| `not_collected` | 유효한 수집 결과가 없는 상태. 다음 I-Class 로그인에서 수집 |
+| `unavailable` | 학교 화면을 확인하지 못해 목록을 제공할 수 없는 상태 |
+| `stale` | 직전 성공 결과와 수집 시각 표시 |
+| HTTP 401·403 | 앱 세션 갱신 또는 재로그인 흐름 사용 |
+
+`collectedAt`은 마지막 성공한 수집의 UTC 시각이며 수집 결과가 없으면 `null`이다. `progress`는 확인된 경우에만 0–100 숫자이며 값이 없으면 `null`이다. 시작 버전은 수강 목록을 우선 수집하므로 과제 상태, 마감 시각, 출석 및 미수강 분류는 별도 데이터 계약이 필요하다. 학교 비밀번호와 브라우저 쿠키를 수집 데이터에 저장하지 않는다. 수강 목록은 프로세스 메모리에 보관하며 최대 500명, 1인당 100건, 15분부터 오래된 데이터로 표시하고 24시간 후 폐기한다. 서버 재시작 뒤에는 새 로그인에서 다시 수집한다.
+
+Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으로 변환한다. `null`일 때는 진행률을 미확인 상태로 표시한다.
+
+수집 범위는 로그인 뒤 확인할 수 있는 대시보드의 수강 영역이다. 필터나 페이지 나누기로 목록 일부만 표시되는 것이 감지되면 수집 불가로 처리한다. 학교 사이트의 현재 실계정 화면 구조는 별도 검증이 필요하다.
+
+## 실제 I-Class 계정과 로컬 Firebase 연결
+
+Flutter 앱에서 실제 학교 계정을 입력해 로그인하려면 아래 세 프로세스를 저장소 루트의 별도 터미널에서 실행한다. 실제 I-Class 인증은 Playwright가 공식 학교 로그인 페이지에서 확인하고, 성공한 계정에는 기존 앱 세션을 발급한다. Firebase는 로컬 데모 프로젝트를 사용한다.
+
+```powershell
+# 실제 I-Class 서버. 기존 설정 파일이 없는 경우에만 --init-local-config를 한 번 실행한다.
+.venv/Scripts/python.exe -m server.inbbi_server.main --firebase-emulator --browser-channel msedge
+```
+
+```powershell
+# Firebase 에뮬레이터. Node.js 22, Java 21 이상과 Firebase CLI가 필요하다.
+npm.cmd --prefix server/firebase ci
+$env:INBBI_SESSION_API_URL = 'http://127.0.0.1:8766/api/v1/auth/me'
+firebase emulators:start --only functions,auth,firestore --project demo-inbbi
+```
+
+```powershell
+flutter run -d chrome --web-hostname=localhost --web-port=8080 `
+  --dart-define=CALENDAR_API_URL=http://localhost:8766/ `
+  --dart-define=FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1 `
+  --dart-define=FIREBASE_PROJECT_ID=demo-inbbi `
+  --dart-define=FIREBASE_API_KEY=demo-key `
+  --dart-define=FIREBASE_APP_ID=1:123456789:web:0123456789abcdef `
+  --dart-define=FIREBASE_MESSAGING_SENDER_ID=123456789
+```
+
+Flutter 웹은 `http://localhost:8080`으로 접속한다. 같은 기본 주소에서 앱 로그인과 Firebase 토큰 교환 요청을 처리한다. 학교 계정과 비밀번호는 Flutter 로그인 화면에 입력한다. 학교가 추가 인증을 요구하면 기존 인증 API의 추가 인증 필요 응답을 유지한다. 공개 로그인 폼만 점검하려면 `.venv/Scripts/python.exe -m server.inbbi_server.check_iclass --check --channel msedge`를 실행한다.
+
+기존 로컬 세션 DB가 현재 마이그레이션과 맞지 않으면 기존 파일을 보관하고, 별도 로컬 설정의 `databaseUrl`을 새 SQLite 파일로 지정해 `--config`로 실행할 수 있다. 기존 사용자 키를 유지하려면 동일한 로컬 `identityKey`를 사용한다.
+
 ## 프런트 개발용 로컬 인증·Firebase
 
 가상 계정으로 기존 로그인·세션과 Firebase 프로필 API를 확인할 수 있다. 저장소 루트에서 Python 의존성을 설치한 뒤 아래 명령을 각 터미널에서 실행한다. Firebase 에뮬레이터에는 Node.js 22, Java 21 이상과 Firebase CLI가 필요하다.

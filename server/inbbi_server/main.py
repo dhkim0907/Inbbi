@@ -3,6 +3,7 @@
 import argparse
 import ipaddress
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -81,17 +82,21 @@ class PlaywrightAuthenticator:
         return await self.service.login(login_id, password)
 
 
-def build_app(*, browser_channel=None):
+def build_app(*, browser_channel=None, firebase_emulator=False):
     # 비밀을 포함할 수 있는 Playwright DEBUG 출력은 시작 전에 차단한다.
     if os.environ.get("DEBUG") or os.environ.get("PWDEBUG"):
         raise ValueError("DEBUG/PWDEBUG를 해제한 뒤 실행하세요.")
     from .api import ApiSettings, create_app
+    from .course_snapshots import CourseSnapshotStore
+    from .iclass_courses import collect_courses
     from .sessions import SessionStore
 
     path = os.environ.get("INBBI_SERVER_CONFIG")
     if not path:
         raise ValueError("INBBI_SERVER_CONFIG에 서버 설정 파일을 지정하세요.")
     config = load_config(path)
+    if firebase_emulator and not config.get("allowLocalDevelopment", False):
+        raise ValueError("Firebase 에뮬레이터는 로컬 개발에서만 사용할 수 있습니다.")
     if browser_channel is not None:
         if not config.get("allowLocalDevelopment", False) or browser_channel not in {"chrome", "msedge"}:
             raise ValueError("브라우저 채널은 로컬 개발에서만 지정하세요.")
@@ -111,7 +116,9 @@ def build_app(*, browser_channel=None):
                     browser_options["channel"] = config["browserChannel"]
                 browser = await playwright.chromium.launch(**browser_options)
                 try:
-                    provider.service = IClassLogin(browser, probe=confirm_login)
+                    provider.service = IClassLogin(
+                        browser, probe=confirm_login, course_collector=collect_courses,
+                    )
                     yield
                 finally:
                     provider.service = None
@@ -124,7 +131,16 @@ def build_app(*, browser_channel=None):
         secure_cookies=config.get("secureCookies", True),
         cookie_samesite=config.get("cookieSameSite", "lax"),
     )
-    return create_app(provider, store, settings, lifespan=lifespan)
+    if firebase_emulator:
+        from .firebase_proxy import FIREBASE_ALLOWED_METHODS, add_firebase_emulator_proxy
+
+        settings = replace(settings, allowed_methods=FIREBASE_ALLOWED_METHODS)
+    app = create_app(
+        provider, store, settings, lifespan=lifespan, course_snapshots=CourseSnapshotStore(),
+    )
+    if firebase_emulator:
+        add_firebase_emulator_proxy(app)
+    return app
 
 
 def init_local_config():
@@ -153,6 +169,7 @@ def main():
     parser.add_argument("--config", default=str(ROOT / "config" / "server.local.json"))
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--browser-channel", choices=("chrome", "msedge"), help="로컬 설치 브라우저 사용")
+    parser.add_argument("--firebase-emulator", action="store_true", help="로컬 demo-inbbi 에뮬레이터 연결")
     args = parser.parse_args()
     try:
         if args.init_local_config:
@@ -160,7 +177,7 @@ def main():
             return 0
         os.environ["INBBI_SERVER_CONFIG"] = args.config
         config = load_config(args.config)
-        app = build_app(browser_channel=args.browser_channel)
+        app = build_app(browser_channel=args.browser_channel, firebase_emulator=args.firebase_emulator)
     except Exception:
         print("서버 설정 또는 DB 초기화 실패. 비밀 값 없이 설정 경로·설치 상태를 확인하세요.")
         return 1

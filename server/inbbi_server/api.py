@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from .course_snapshots import CourseSnapshotStore
 from .iclass_login import LoginStatus
 from .sessions import InvalidSession
 
@@ -94,7 +95,8 @@ class LoginLimiter:
         return True
 
 
-def create_app(authenticator, store, settings: ApiSettings, lifespan=None):
+def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
+               course_snapshots: CourseSnapshotStore | None = None):
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(
         CORSMiddleware,
@@ -175,6 +177,13 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None):
         result = await authenticator.login(account, password)
         if result.status in (LoginStatus.LOGIN_CONFIRMED, LoginStatus.AUTHENTICATED):
             pair = await run_in_threadpool(store.issue, account)
+            if course_snapshots is not None:
+                try:
+                    user_id = await run_in_threadpool(store.authenticate, pair.access_token)
+                    course_snapshots.record(user_id, result.courses)
+                except Exception:
+                    # 수강 목록이 제공되지 않아도 이미 발급한 앱 세션을 반환한다.
+                    pass
             return token_response(pair, request.headers.get("origin") is not None)
         statuses = {
             LoginStatus.INVALID_CREDENTIALS: ("invalid_credentials", 401),
@@ -218,16 +227,29 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None):
         except InputError:
             return error("invalid_input", 400)
 
-    @app.get("/api/v1/auth/me")
-    async def me(request: Request):
+    async def authenticate_bearer(request):
         header = request.headers.get("authorization", "")
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token or len(token) > 512:
-            return error("invalid_credentials", 401)
+            raise InvalidSession()
+        return await run_in_threadpool(store.authenticate, token)
+
+    @app.get("/api/v1/auth/me")
+    async def me(request: Request):
         try:
-            user = await run_in_threadpool(store.authenticate, token)
+            user = await authenticate_bearer(request)
             return {"userId": user}
         except InvalidSession:
             return error("invalid_credentials", 401)
+
+    @app.get("/api/v1/courses")
+    async def courses(request: Request):
+        try:
+            user = await authenticate_bearer(request)
+        except InvalidSession:
+            return error("invalid_credentials", 401)
+        if course_snapshots is None:
+            return {"status": "not_collected", "collectedAt": None, "items": []}
+        return course_snapshots.get(user)
 
     return app

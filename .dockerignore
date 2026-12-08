@@ -1,0 +1,9 @@
+**
+!server/
+!server/**
+server/**/__pycache__/
+server/**/*.pyc
+server/deploy/
+server/tests/
+server/README.md
+server/requirements.txt

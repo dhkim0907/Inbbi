@@ -1,10 +1,12 @@
 """I-Class 로그인 어댑터. 성공 증거는 실계정 화면 확인 후 주입한다."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Awaitable, Callable, Protocol
 from urllib.parse import urlsplit
+
+from .iclass_courses import Course
 
 
 LOGIN_URL = "https://learn.inha.ac.kr/login.php"
@@ -27,6 +29,7 @@ class LoginResult:
     status: LoginStatus
     # 표시 이름이나 입력 아이디가 아닌 로그인 후 검증한 안정적인 식별자.
     user_id: str | None = None
+    courses: tuple[Course, ...] | None = None
 
     def __post_init__(self):
         if self.status is LoginStatus.AUTHENTICATED:
@@ -34,6 +37,10 @@ class LoginResult:
                 raise ValueError("Authenticated result requires a verified identity")
         elif self.user_id is not None:
             raise ValueError("Unverified identity must not be returned")
+        if self.courses is not None and self.status not in (
+            LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED
+        ):
+            raise ValueError("Unverified courses must not be returned")
 
 
 class Page(Protocol):
@@ -55,6 +62,7 @@ class Browser(Protocol):
 
 
 ResultProbe = Callable[[Page], Awaitable[LoginResult]]
+CourseCollector = Callable[[Page], Awaitable[tuple[Course, ...] | None]]
 
 
 async def unverified_probe(page: Page) -> LoginResult:
@@ -68,6 +76,7 @@ class IClassLogin:
         browser: Browser,
         *,
         probe: ResultProbe = unverified_probe,
+        course_collector: CourseCollector | None = None,
         max_concurrent: int = 2,
         timeout_seconds: float = 10,
     ):
@@ -75,6 +84,7 @@ class IClassLogin:
             raise ValueError("Concurrency and timeout must be positive")
         self._browser = browser
         self._probe = probe
+        self._course_collector = course_collector
         self._limit = asyncio.Semaphore(max_concurrent)
         self._timeout = timeout_seconds
 
@@ -122,10 +132,20 @@ class IClassLogin:
                 await page.fill("#input-password", password)
                 await page.click('input[name="loginbutton"][type="submit"]')
                 result = await self._probe(page)
-                if result.status is LoginStatus.AUTHENTICATED:
+                if result.status in (LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED):
                     if not self._trusted_origin(page.url):
                         return LoginResult(LoginStatus.INDETERMINATE)
-                return result
+            if self._course_collector is not None and result.status in (
+                LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED
+            ):
+                try:
+                    async with asyncio.timeout(1.5):
+                        courses = await self._course_collector(page)
+                except Exception:
+                    # Optional course data cannot invalidate verified school login.
+                    courses = None
+                result = replace(result, courses=courses)
+            return result
         except asyncio.CancelledError:
             raise
         except Exception:
