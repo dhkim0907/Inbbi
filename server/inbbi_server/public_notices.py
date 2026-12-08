@@ -11,6 +11,8 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from fastapi import Query
 
+from .iclass_public_notices import ICLASS_BOARD_URL, parse_iclass_public_notices
+
 
 @dataclass(frozen=True)
 class NoticeSource:
@@ -25,6 +27,7 @@ _UNIVERSITY_ENTRY = r"/bbs/kr/8/([1-9]\d*)/artclView\.do"
 SOURCES = {
     source.key: source for source in (
         NoticeSource("school", "학교 공지", _UNIVERSITY, _UNIVERSITY_ENTRY),
+        NoticeSource("iclass", "I-Class 공지", ICLASS_BOARD_URL, ""),
         NoticeSource("academic", "학사 공지", _UNIVERSITY + "?bbsClSeq=77", _UNIVERSITY_ENTRY),
         NoticeSource("scholarship", "장학 공지", _UNIVERSITY + "?bbsClSeq=215", _UNIVERSITY_ENTRY),
         NoticeSource("future_mobility", "미래자동차사업단",
@@ -119,6 +122,8 @@ class _NoticeParser(HTMLParser):
 
 
 def parse_notices(source, html):
+    if source.key == "iclass":
+        return parse_iclass_public_notices(html)
     parser = _NoticeParser(source)
     parser.feed(html)
     parser.close()

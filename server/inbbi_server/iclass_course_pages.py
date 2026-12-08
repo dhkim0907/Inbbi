@@ -8,8 +8,9 @@ from weakref import WeakKeyDictionary
 from .iclass_courses import SCHOOL_ORIGIN, _school_url
 
 
-_PATHS = {"/course/view.php", "/mod/assign/index.php"}
+_PATHS = {"/course/view.php", "/mod/assign/index.php", "/mod/ubboard/view.php"}
 _COURSE_QUERY = re.compile(r"id=[1-9][0-9]{0,17}")
+_BOARD_QUERY = re.compile(r"id=[1-9][0-9]{0,17}(?:&page=[1-9][0-9]{0,5})?")
 _REQUEST_TIMEOUT_MS = 8000
 _CONTEXT_LOCKS = WeakKeyDictionary()
 trace = logging.getLogger("inbbi.iclass.coursework")
@@ -55,7 +56,8 @@ async def collect_course_pages(page, targets, snapshot):
             for index, candidate in enumerate(targets):
                 url = _school_url(candidate)
                 if (url is None or url.path not in _PATHS or url.fragment
-                        or not _COURSE_QUERY.fullmatch(url.query)
+                        or not (_BOARD_QUERY if url.path == "/mod/ubboard/view.php"
+                                else _COURSE_QUERY).fullmatch(url.query)
                         or candidate != f"{SCHOOL_ORIGIN}{url.path}?{url.query}"):
                     continue
                 target = candidate

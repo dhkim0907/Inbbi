@@ -57,6 +57,25 @@ class LearningCollectorTests(unittest.IsolatedAsyncioTestCase):
                              LearningBatch((), partial=True))
             self.assertIsNone(await collect_learning(page, (course("1"),)))
 
+    async def test_includes_content_resources_and_explicit_section_metadata(self):
+        entries = [
+            {"href": "/mod/econtents/view.php?id=31", "title": "전자 자료", "sectionLabel": "  2주차\n학습 "},
+            {"href": "/mod/book/view.php?id=32", "title": "교재", "sectionLabel": "X" * 161},
+            {"href": "/mod/ubboard/view.php?id=33", "title": "강좌 공지"},
+            {"href": "/mod/quiz/view.php?id=34", "title": "퀴즈", "completion": "fail",
+             "due": "1767225600000"},
+        ]
+        with patch(COLLECT, new=AsyncMock(return_value=(snapshot(entries),))):
+            result = await collect_learning(FakePage(), (course("1"),))
+        self.assertEqual(result, LearningBatch((
+            LearningItem("31", "1", "전자 자료", f"{ORIGIN}/mod/econtents/view.php?id=31", "resource",
+                         section_label="2주차 학습"),
+            LearningItem("32", "1", "교재", f"{ORIGIN}/mod/book/view.php?id=32", "resource"),
+            LearningItem("33", "1", "강좌 공지", f"{ORIGIN}/mod/ubboard/view.php?id=33", "course_notice"),
+            LearningItem("34", "1", "퀴즈", f"{ORIGIN}/mod/quiz/view.php?id=34", "quiz", "completed",
+                         "2026-01-01T00:00:00Z"),
+        )))
+
     async def test_includes_all_verified_courses_beyond_four_and_preserves_order(self):
         courses = tuple(course(str(index)) for index in range(1, 9))
         documents = tuple(

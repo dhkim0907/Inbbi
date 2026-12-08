@@ -13,6 +13,7 @@ from .iclass_course_pages import trace
 from .iclass_courses import Course
 
 if TYPE_CHECKING:
+    from .iclass_course_notices import CourseNoticeBatch
     from .iclass_learning import LearningBatch
 
 
@@ -41,6 +42,7 @@ class LoginResult:
     learning: LearningBatch | None = None
     display_name: str | None = None
     coursework_task: asyncio.Task[LoginResult] | None = None
+    course_notices: CourseNoticeBatch | None = None
 
     def __post_init__(self):
         if self.status is LoginStatus.AUTHENTICATED:
@@ -49,7 +51,8 @@ class LoginResult:
         elif self.user_id is not None:
             raise ValueError("Unverified identity must not be returned")
         if any(value is not None for value in (
-            self.courses, self.assignments, self.learning, self.display_name, self.coursework_task
+            self.courses, self.assignments, self.learning, self.display_name, self.coursework_task,
+            self.course_notices,
         )) and self.status not in (
             LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED
         ):
@@ -95,6 +98,10 @@ class IClassLogin:
         assignment_collector: AssignmentCollector | None = None,
         learning_collector: LearningCollector | None = None,
         profile_collector: Callable[[Page], Awaitable[str | None]] | None = None,
+        course_notice_collector: Callable[
+            [Page, tuple[Course, ...], LearningBatch | None],
+            Awaitable[CourseNoticeBatch | None],
+        ] | None = None,
         max_concurrent: int = 2,
         timeout_seconds: float = 10,
         defer_coursework: bool = False,
@@ -107,6 +114,7 @@ class IClassLogin:
         self._assignment_collector = assignment_collector
         self._learning_collector = learning_collector
         self._profile_collector = profile_collector
+        self._course_notice_collector = course_notice_collector
         self._limit = asyncio.Semaphore(max_concurrent)
         self._timeout = timeout_seconds
         self._defer_coursework = defer_coursework
@@ -234,10 +242,10 @@ class IClassLogin:
             pass
 
     async def _collect_activities(self, page, result, *, timeout=None):
-        async def collect(field, collector, courses):
+        async def collect(field, collector, *inputs):
             nonlocal result
             try:
-                batch = await collector(page, courses)
+                batch = await collector(page, *inputs)
             except Exception:
                 trace.info("%s collection failed before publication", field)
                 return
@@ -249,6 +257,8 @@ class IClassLogin:
                     activities.create_task(collect("assignments", self._assignment_collector, result.courses))
                 if self._learning_collector is not None:
                     activities.create_task(collect("learning", self._learning_collector, result.courses))
+            if self._course_notice_collector is not None:
+                await collect("course_notices", self._course_notice_collector, result.courses, result.learning)
         except TimeoutError:
             pass
         return result

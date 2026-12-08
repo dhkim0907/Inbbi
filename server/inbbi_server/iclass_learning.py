@@ -21,10 +21,15 @@ _KINDS = {
     "resource": "resource",
     "page": "resource",
     "folder": "resource",
+    "book": "resource",
+    "url": "resource",
+    "imscp": "resource",
     "ubboard": "course_notice",
     "ubfile": "resource",
+    "econtents": "resource",
 }
 _NOTICE_TITLES = {"announcements", "news forum", "공지", "공지사항", "강좌 공지", "강좌 공지사항"}
+_SECTION_LABEL_MAX = 160
 
 # Moodle course sections expose module rows; navigation and sidebars may
 # contain links with the very same module URLs.
@@ -58,6 +63,12 @@ _SNAPSHOT = r"""() => {
     }
     const entries = [];
     for (const row of rows) {
+        const section = row.closest('[data-for="section"], li.section, .course-section, .section.main');
+        const sectionName = section ? Array.from(section.querySelectorAll(
+            '.sectionname, [data-for="section_title"]'
+        )).find((name) => visible(name) && name.closest(
+            '[data-for="section"], li.section, .course-section, .section.main'
+        ) === section) : null;
         const link = Array.from(row.querySelectorAll(
             '.activityinstance a[href], .activityname a[href], a.aalink[href], ' +
             '[data-region="activity-name"] a[href]'
@@ -71,17 +82,20 @@ _SNAPSHOT = r"""() => {
         const completion = row.querySelector(
             '[data-completion-state], [data-completionstate]'
         );
-        const completionIcon = row.querySelector('.autocompletion img')?.getAttribute('src');
-        const due = row.querySelector('[data-due-at], [data-due-timestamp], time[data-purpose="due"]');
+        const completionIcon = row.querySelector('.autocompletion img, .manualcompletion img')?.getAttribute('src');
+        const due = row.matches('[data-due-at], [data-due-timestamp]') ? row : row.querySelector(
+            '[data-due-at], [data-due-timestamp], time[data-purpose="due"], time[data-type="due"]'
+        );
         entries.push({
             href: (link.getAttribute('href') || '').slice(0, 501),
             title: (title?.textContent || link.textContent || '').slice(0, 251),
+            sectionLabel: sectionName?.textContent.slice(0, 161),
             forumType: row.getAttribute('data-forum-type'),
             completion: row.getAttribute('data-completion-state') ||
                 row.getAttribute('data-completionstate') ||
                 completion?.getAttribute('data-completion-state') ||
                 completion?.getAttribute('data-completionstate') ||
-                (completionIcon?.match(/\/completion-auto-([yn])(?:[./?]|$)/)?.[1]),
+                (completionIcon?.match(/\/completion-(?:auto|manual)-(y|n|pass|fail)(?:[./?]|$)/)?.[1]),
             due: due?.getAttribute('data-due-at') || due?.getAttribute('datetime') ||
                 due?.getAttribute('data-due-timestamp')
         });
@@ -99,6 +113,7 @@ class LearningItem:
     kind: str
     completion: str = "unknown"
     due_at: str | None = None
+    section_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +123,7 @@ class LearningBatch:
 
 
 def _completion(value) -> str:
-    if value in ("1", "2", "3", "completed", "complete", "y"):
+    if value in ("1", "2", "3", "completed", "complete", "y", "pass", "fail"):
         return "completed"
     if value in ("0", "incomplete", "n"):
         return "incomplete"
@@ -121,6 +136,8 @@ def _due_at(value) -> str | None:
     try:
         if re.fullmatch(r"[1-9][0-9]{9}", value):
             date = datetime.fromtimestamp(int(value), UTC)
+        elif re.fullmatch(r"[1-9][0-9]{12}", value):
+            date = datetime.fromtimestamp(int(value) / 1000, UTC)
         elif _ISO_DUE.fullmatch(value):
             date = datetime.fromisoformat(value).astimezone(UTC)
         else:
@@ -164,10 +181,13 @@ def _item(entry, course_id: str, course_url: str) -> tuple[LearningItem | None, 
         kind = None
     if kind is None:
         return None, True
+    raw_section = entry.get("sectionLabel")
+    section_label = " ".join(raw_section.split()) if isinstance(raw_section, str) else ""
     return LearningItem(
         item.group(1), course_id, title,
         f"{SCHOOL_ORIGIN}{url.path}?{url.query}",
         kind, _completion(entry.get("completion")), _due_at(entry.get("due")),
+        section_label if 0 < len(section_label) <= _SECTION_LABEL_MAX else None,
     ), False
 
 

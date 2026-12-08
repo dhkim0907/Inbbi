@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Generic, TypeVar
 if TYPE_CHECKING:
     from .iclass_assignments import Assignment, AssignmentBatch
     from .iclass_courses import Course
+    from .iclass_course_notices import CourseNotice, CourseNoticeBatch
     from .iclass_learning import LearningBatch, LearningItem
 
 
@@ -52,6 +53,7 @@ class CourseSnapshotStore:
         self._entries: OrderedDict[str, _Snapshot[Course]] = OrderedDict()
         self._assignments: OrderedDict[str, _Snapshot[Assignment]] = OrderedDict()
         self._learning: OrderedDict[str, _Snapshot[LearningItem]] = OrderedDict()
+        self._course_notices: OrderedDict[str, _Snapshot[CourseNotice]] = OrderedDict()
         self._profiles: OrderedDict[str, _Snapshot[str]] = OrderedDict()
         self._lock = Lock()
 
@@ -74,6 +76,7 @@ class CourseSnapshotStore:
         self, user_id: str, courses: tuple[Course, ...] | None, *,
         assignments: AssignmentBatch | None = None,
         learning: LearningBatch | None = None,
+        course_notices: CourseNoticeBatch | None = None,
         display_name: str | None = None,
         coursework_pending: bool = False,
     ):
@@ -87,12 +90,14 @@ class CourseSnapshotStore:
             course_ids = None if courses is None else {course.course_id for course in courses}
             self._record_scoped_items(self._assignments, user_id, course_ids, assignments, now, pending=coursework_pending)
             self._record_scoped_items(self._learning, user_id, course_ids, learning, now, pending=coursework_pending)
+            self._record_scoped_items(self._course_notices, user_id, course_ids, course_notices, now,
+                                      pending=coursework_pending)
             previous = self._get_valid(self._profiles, user_id, now)
             self._put(self._profiles, user_id,
                       _record((display_name,) if display_name else None, previous, now))
             return recorded
 
-    def complete_coursework(self, user_id, recorded, *, assignments, learning):
+    def complete_coursework(self, user_id, recorded, *, assignments, learning, course_notices=None):
         with self._lock:
             now = self._clock()
             if self._get_valid(self._entries, user_id, now) is not recorded or recorded.items is None:
@@ -100,6 +105,24 @@ class CourseSnapshotStore:
             course_ids = {course.course_id for course in recorded.items}
             self._record_scoped_items(self._assignments, user_id, course_ids, assignments, now)
             self._record_scoped_items(self._learning, user_id, course_ids, learning, now)
+            self._record_scoped_items(self._course_notices, user_id, course_ids, course_notices, now)
+            self._update_course_progress(user_id, recorded, course_ids, learning)
+
+    def _update_course_progress(self, user_id, recorded, course_ids, learning):
+        if learning is None or learning.partial or any(item.course_id not in course_ids for item in learning.items):
+            return
+        lectures = {}
+        for item in learning.items:
+            if item.kind == "lecture":
+                lectures.setdefault(item.course_id, []).append(item.completion)
+        updated = []
+        for course in recorded.items:
+            states = lectures.get(course.course_id, [])
+            if (course.progress is None and states
+                    and all(state in {"completed", "incomplete"} for state in states)):
+                course = replace(course, progress=100 * states.count("completed") / len(states))
+            updated.append(course)
+        self._put(self._entries, user_id, replace(recorded, items=tuple(updated)))
 
     def _record_scoped_items(self, entries, user_id, course_ids, batch, now, *, pending=False):
         previous = self._get_valid(entries, user_id, now)
@@ -153,7 +176,13 @@ class CourseSnapshotStore:
         return self._get(self._learning, user_id, lambda item: {
             "id": item.item_id, "courseId": item.course_id, "title": item.title,
             "url": item.url, "kind": item.kind, "completion": item.completion,
-            "dueAt": item.due_at,
+            "dueAt": item.due_at, "sectionLabel": item.section_label,
+        })
+
+    def get_course_notices(self, user_id: str):
+        return self._get(self._course_notices, user_id, lambda item: {
+            "id": item.notice_id, "courseId": item.course_id, "title": item.title,
+            "url": item.url, "publishedOn": item.published_on,
         })
 
     def get_profile(self, user_id: str):

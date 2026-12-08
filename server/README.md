@@ -62,15 +62,16 @@ Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으�
 
 | 경로 | 앱 Bearer | 응답 |
 | --- | --- | --- |
-| `GET /api/v1/learning-items` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, kind, completion, dueAt}]` |
+| `GET /api/v1/learning-items` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, kind, completion, dueAt, sectionLabel}]` |
 | `GET /api/v1/learning-profile` | 필요 | `status`, `collectedAt`, `displayName` |
+| `GET /api/v1/course-notices` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, publishedOn}]` |
 | `GET /api/v1/notices/public/sources` | 선택 | 공식 공개 공지의 소스 ID·이름·URL |
 | `GET /api/v1/notices/public?source=school` | 선택 | 선택한 공식 목록의 `status`, `collectedAt`, `items[{id, title, url, publishedOn}]` |
 | `GET /api/v1/academic-calendar` | 선택 | 공식 월간 학사일정의 `status`, `month`, `fetchedAt`, `sourceUrl`, `items[{id, title, startDate, endDate}]` |
 
-`learning-items.kind`는 `lecture`, `quiz`, `course_notice`, `resource`다. `course_notice`는 강좌 공지 게시판 링크다. `completion`은 `completed`, `incomplete`, `unknown`이며, 미수강 집계에는 `lecture`의 확인된 `incomplete`만 사용한다. `displayName`은 학교 사용자 메뉴에서 확인된 표시 이름이며 없으면 `null`이다. 프로필에 학교 학번이나 내부 사용자 ID를 포함하지 않는다.
+`learning-items.kind`는 `lecture`, `quiz`, `course_notice`, `resource`다. `course_notice`는 강좌 공지 게시판 링크다. 게시글 목록은 `/api/v1/course-notices`에서 사용자 본인의 활성 강좌 범위로 조회한다. `sectionLabel`은 강좌 화면의 주차 또는 섹션 제목이며, `dueAt`은 확인된 마감 시각이다. 확인할 수 없는 값은 `null`이다. `completion`은 `completed`, `incomplete`, `unknown`이며, 미수강 집계에는 `lecture`의 확인된 `incomplete`만 사용한다. 강좌 진행률은 학교 화면의 명시적 수치를 우선 사용하며, 전체 학습 수집이 완료되고 강좌 내 모든 강의의 완료 여부를 확인했을 때는 완료 강의 비율을 사용할 수 있다. `displayName`은 본인 메뉴의 표시 이름을 반환한다.
 
-공개 공지는 학교, 학사, 장학, 미래자동차사업단, 교수학습개발센터의 등록된 게시판을 읽는다. 사용자 입력 URL을 서버에서 가져오는 기능은 후속 범위다. `publishedOn`은 확인된 날짜만 YYYY-MM-DD로 반환한다. 학사일정은 [인하대학교 모바일 학사일정](https://m.inha.ac.kr/timetable/eCalendar.aspx)에 표시된 월의 일정이며 시작일·종료일을 모두 포함한다.
+공개 공지는 학교, 학사, 장학, 미래자동차사업단, 교수학습개발센터와 I-Class(`source=iclass`)의 등록된 게시판을 읽는다. `publishedOn`은 확인된 날짜만 YYYY-MM-DD로 반환한다. 학사일정은 [인하대학교 모바일 학사일정](https://m.inha.ac.kr/timetable/eCalendar.aspx)에 표시된 월의 일정이며 시작일·종료일을 모두 포함한다.
 
 ## 실제 I-Class 계정과 로컬 Firebase 연결
 

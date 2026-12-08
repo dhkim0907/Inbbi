@@ -184,6 +184,7 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
                     recorded = course_snapshots.record(
                         user_id, result.courses, assignments=result.assignments,
                         learning=result.learning, display_name=result.display_name,
+                        course_notices=result.course_notices,
                         coursework_pending=result.coursework_task is not None,
                     )
                     if result.coursework_task is not None:
@@ -198,6 +199,7 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
                                 user_id, recorded,
                                 assignments=collected.assignments if collected else None,
                                 learning=collected.learning if collected else None,
+                                course_notices=collected.course_notices if collected else None,
                             )
 
                         result.coursework_task.add_done_callback(publish_coursework)
@@ -296,5 +298,11 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         if course_snapshots is None:
             return {"status": "not_collected", "collectedAt": None, "displayName": None}
         return course_snapshots.get_profile(user)
+
+    @app.get("/api/v1/course-notices")
+    async def course_notices(request: Request):
+        return await collection_response(
+            request, course_snapshots.get_course_notices if course_snapshots else None,
+        )
 
     return app

@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+import math
 import re
 from urllib.parse import urljoin, urlsplit
 
@@ -78,7 +79,12 @@ _SNAPSHOT = r"""() => {
             title: (link.querySelector('.multiline[title]')?.getAttribute('title')
                 || link.querySelector('.course-name .course-title h3')?.textContent
                 || link.querySelector('[data-region="course-name"]')?.textContent
-                || link.textContent || '').slice(0, 251)
+                || link.textContent || '').slice(0, 251),
+            progress: link.closest('[data-course-progress]')?.getAttribute('data-course-progress') ??
+                link.closest('.course_box, .card')?.querySelector(
+                    '[role="progressbar"][aria-valuemax="100"], progress[max="100"]'
+                )?.getAttribute('aria-valuenow') ??
+                link.closest('.course_box, .card')?.querySelector('progress[max="100"]')?.getAttribute('value')
         }))
     };
 }"""
@@ -133,7 +139,12 @@ def _course(link, dashboard_url: str) -> Course | None:
     if match is None:
         return None
     course_id = match.group(1)
-    return Course(course_id, title, f"{SCHOOL_ORIGIN}/course/view.php?id={course_id}")
+    progress = link.get("progress")
+    if isinstance(progress, str) and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,4})?", progress):
+        progress = float(progress)
+    if type(progress) not in (int, float) or not math.isfinite(progress) or not 0 <= progress <= 100:
+        progress = None
+    return Course(course_id, title, f"{SCHOOL_ORIGIN}/course/view.php?id={course_id}", progress)
 
 
 def _parse_snapshot(snapshot, dashboard_url: str) -> tuple[Course, ...] | None:

@@ -89,6 +89,7 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
     from .api import ApiSettings, create_app
     from .course_snapshots import CourseSnapshotStore
     from .iclass_assignments import collect_assignments
+    from .iclass_course_notices import collect_course_notices
     from .iclass_courses import collect_courses
     from .iclass_learning import collect_learning
     from .public_academic_calendar import add_academic_calendar_routes
@@ -125,6 +126,7 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
                         assignment_collector=collect_assignments,
                         learning_collector=collect_learning,
                         profile_collector=collect_display_name,
+                        course_notice_collector=collect_course_notices,
                         defer_coursework=True,
                     )
                     yield

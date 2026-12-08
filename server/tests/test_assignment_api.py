@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from server.inbbi_server.api import ApiSettings, create_app
 from server.inbbi_server.course_snapshots import CourseSnapshotStore
 from server.inbbi_server.iclass_assignments import Assignment, AssignmentBatch
+from server.inbbi_server.iclass_course_notices import CourseNotice, CourseNoticeBatch
 from server.inbbi_server.iclass_courses import Course
 from server.inbbi_server.iclass_learning import LearningBatch, LearningItem
 from server.inbbi_server.iclass_login import LoginResult, LoginStatus
@@ -108,6 +109,27 @@ class DeferredCourseworkApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AssignmentApiTests(unittest.TestCase):
+    def test_course_notices_are_filtered_and_lecture_progress_uses_known_states(self):
+        snapshots = CourseSnapshotStore()
+        current = snapshots.record("member", (_FIRST_COURSE,), coursework_pending=True)
+        notices = CourseNoticeBatch((
+            CourseNotice("81", "12", "강좌 공지", f"{_HOST}/mod/ubboard/article.php?id=21&bwid=81", "2026-12-01"),
+            CourseNotice("82", "13", "다른 강좌 공지", f"{_HOST}/mod/ubboard/article.php?id=22&bwid=82", None),
+        ))
+        lectures = LearningBatch((
+            LearningItem("91", "12", "강의", f"{_HOST}/mod/vod/view.php?id=91",
+                         "lecture", "completed", section_label="1주차"),
+            LearningItem("92", "12", "강의", f"{_HOST}/mod/vod/view.php?id=92", "lecture", "incomplete"),
+        ))
+        snapshots.complete_coursework(
+            "member", current, assignments=None, learning=lectures, course_notices=notices,
+        )
+        self.assertEqual(snapshots.get_course_notices("member")["status"], "partial")
+        self.assertEqual([item["id"] for item in snapshots.get_course_notices("member")["items"]], ["81"])
+        self.assertEqual(snapshots.get_course_notices("other")["items"], [])
+        self.assertEqual(snapshots.get("member")["items"][0]["progress"], 50)
+        self.assertEqual(snapshots.get_learning_items("member")["items"][0]["sectionLabel"], "1주차")
+
     def test_deferred_collection_rejects_older_membership_and_accepts_full_batch(self):
         snapshots = CourseSnapshotStore()
         earlier = snapshots.record("member", (_FIRST_COURSE,), coursework_pending=True)
@@ -233,7 +255,7 @@ class AssignmentApiTests(unittest.TestCase):
         self.assertEqual(first_result.json()["items"][0], {
             "id": "91", "courseId": "12", "title": "테스트 온라인 강의",
             "url": f"{_HOST}/mod/vod/view.php?id=91", "kind": "video",
-            "completion": "completed", "dueAt": None,
+            "completion": "completed", "dueAt": None, "sectionLabel": None,
         })
         self.assertEqual(self._get(first["accessToken"]).json()["status"], "ready")
         self.assertEqual(self._get(second["accessToken"], path).json()["items"], [])
