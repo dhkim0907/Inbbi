@@ -27,11 +27,50 @@
 | `stale` | 직전 성공 결과와 수집 시각 표시 |
 | HTTP 401·403 | 앱 세션 갱신 또는 재로그인 흐름 사용 |
 
-`collectedAt`은 마지막 성공한 수집의 UTC 시각이며 수집 결과가 없으면 `null`이다. `progress`는 확인된 경우에만 0–100 숫자이며 값이 없으면 `null`이다. 시작 버전은 수강 목록을 우선 수집하므로 과제 상태, 마감 시각, 출석 및 미수강 분류는 별도 데이터 계약이 필요하다. 학교 비밀번호와 브라우저 쿠키를 수집 데이터에 저장하지 않는다. 수강 목록은 프로세스 메모리에 보관하며 최대 500명, 1인당 100건, 15분부터 오래된 데이터로 표시하고 24시간 후 폐기한다. 서버 재시작 뒤에는 새 로그인에서 다시 수집한다.
+`collectedAt`은 마지막 성공한 수집의 UTC 시각이며 수집 결과가 없으면 `null`이다. `progress`는 확인된 경우에만 0–100 숫자이며 값이 없으면 `null`이다. 학교 비밀번호와 브라우저 쿠키를 수집 데이터에 저장하지 않는다. 수강 목록은 프로세스 메모리에 보관하며 최대 500명, 1인당 100건, 15분부터 오래된 데이터로 표시하고 24시간 후 폐기한다. 서버 재시작 뒤에는 새 로그인에서 다시 수집한다.
 
 Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으로 변환한다. `null`일 때는 진행률을 미확인 상태로 표시한다.
 
 수집 범위는 로그인 뒤 확인할 수 있는 대시보드의 수강 영역이다. 필터나 페이지 나누기로 목록 일부만 표시되는 것이 감지되면 수집 불가로 처리한다. 학교 사이트의 현재 실계정 화면 구조는 별도 검증이 필요하다.
+
+### 과제 목록
+
+기존 앱 Bearer로 `GET /api/v1/assignments`를 호출한다. 각 과제의 `courseId`는 수강 목록의 `id`와 연결된다. 모의 계정 A는 과제 2개, B는 빈 과제 목록을 반환한다.
+
+```json
+{
+  "status": "ready",
+  "collectedAt": "2026-12-08T12:00:00Z",
+  "items": [
+    {
+      "id": "501",
+      "courseId": "101",
+      "title": "웹 과제 (테스트)",
+      "url": "https://learn.inha.ac.kr/mod/assign/view.php?id=501",
+      "dueAt": "2026-12-08T14:59:00Z",
+      "submissionStatus": "not_submitted"
+    }
+  ]
+}
+```
+
+앱 로그인 응답과 별도로 같은 학교 브라우저 세션에서 확인된 활성 강좌 전체의 과제와 학습 항목을 수집한다. 새 수집 결과가 도착하기 전에는 `not_collected` 또는 이전 수집 결과의 `stale` 상태가 반환될 수 있다. 모든 대상이 확인되면 `ready`, 일부만 확인되면 `partial`이다. 각 목록 조회는 기존 앱 Bearer를 사용한다. 프런트에서는 `partial` 목록만으로 전체 과제 수를 표시하지 않는다.
+
+`dueAt`은 시간대를 확인할 수 있을 때 UTC로 반환하며, 그렇지 않으면 `null`이다. `submissionStatus`는 `submitted`, `draft`, `not_submitted`, `unknown` 중 하나다. 프런트의 ‘오늘 마감’에는 확인된 마감만 한국 시간대로 환산해 사용한다. 과제 상세 페이지를 여는 작업과 제출은 수행하지 않는다.
+
+### 학습 활동과 프로필
+
+| 경로 | 앱 Bearer | 응답 |
+| --- | --- | --- |
+| `GET /api/v1/learning-items` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, kind, completion, dueAt}]` |
+| `GET /api/v1/learning-profile` | 필요 | `status`, `collectedAt`, `displayName` |
+| `GET /api/v1/notices/public/sources` | 선택 | 공식 공개 공지의 소스 ID·이름·URL |
+| `GET /api/v1/notices/public?source=school` | 선택 | 선택한 공식 목록의 `status`, `collectedAt`, `items[{id, title, url, publishedOn}]` |
+| `GET /api/v1/academic-calendar` | 선택 | 공식 월간 학사일정의 `status`, `month`, `fetchedAt`, `sourceUrl`, `items[{id, title, startDate, endDate}]` |
+
+`learning-items.kind`는 `lecture`, `quiz`, `course_notice`, `resource`다. `course_notice`는 강좌 공지 게시판 링크다. `completion`은 `completed`, `incomplete`, `unknown`이며, 미수강 집계에는 `lecture`의 확인된 `incomplete`만 사용한다. `displayName`은 학교 사용자 메뉴에서 확인된 표시 이름이며 없으면 `null`이다. 프로필에 학교 학번이나 내부 사용자 ID를 포함하지 않는다.
+
+공개 공지는 학교, 학사, 장학, 미래자동차사업단, 교수학습개발센터의 등록된 게시판을 읽는다. 사용자 입력 URL을 서버에서 가져오는 기능은 후속 범위다. `publishedOn`은 확인된 날짜만 YYYY-MM-DD로 반환한다. 학사일정은 [인하대학교 모바일 학사일정](https://m.inha.ac.kr/timetable/eCalendar.aspx)에 표시된 월의 일정이며 시작일·종료일을 모두 포함한다.
 
 ## 실제 I-Class 계정과 로컬 Firebase 연결
 

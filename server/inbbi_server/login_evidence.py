@@ -6,6 +6,24 @@ import asyncio
 from .iclass_login import IClassLogin, LoginResult, LoginStatus
 
 
+async def collect_display_name(page):
+    """Read only the visible name from the signed-in user's own menu."""
+    if not IClassLogin._trusted_origin(page.url):
+        return None
+    names = await page.evaluate("""() => Array.from(document.querySelectorAll(
+        '.usermenu .usertext, [data-region="usermenu"] .usertext, .usermenu li.user_department'
+    )).filter(node => node.getClientRects().length &&
+        !node.closest('[hidden], [aria-hidden="true"]')).map(node => node.textContent)""")
+    if not IClassLogin._trusted_origin(page.url) or not isinstance(names, list):
+        return None
+    unique = {" ".join(name.split()) for name in names if isinstance(name, str)}
+    unique.discard("")
+    if len(unique) != 1:
+        return None
+    name = unique.pop()
+    return name if len(name) <= 100 else None
+
+
 # 다른 학생의 프로필 링크를 현재 사용자로 오인하지 않도록 전체 문서를
 # 검색하지 않는다. 아래 후보가 실제 I-Class의 현재 사용자인지는 별도 검증한다.
 IDENTITY_SNAPSHOT = """() => {

@@ -21,7 +21,8 @@ _SNAPSHOT = r"""() => {
     // course links elsewhere on the page must not be interpreted as enrolments.
     const roots = Array.from(document.querySelectorAll(
         '[data-block="myoverview"], .block_myoverview, [data-region="myoverview"], ' +
-        '[data-region="course-overview"], [data-region="courses-view"]'
+        '[data-region="course-overview"], [data-region="courses-view"], ' +
+        '.progress_courses .my-course-lists'
     )).filter(visible);
     const headings = Array.from(document.querySelectorAll('h2, h3, h4, [role="heading"]'))
         .filter((heading) => visible(heading) &&
@@ -50,10 +51,12 @@ _SNAPSHOT = r"""() => {
         )).some((control) => visible(control) &&
             !control.closest('.disabled, [disabled], [aria-disabled="true"]'));
         if (filtered || morePages) return {complete: false, empty: false, links: []};
-        const selector = region === custom
+        const selector = region.matches('.my-course-lists')
+            ? 'a.course_link[href]'
+            : region === custom
             ? 'a[href*="/course/view.php?"]'
             : 'a.coursename[href], [data-region="course-name"] a[href], ' +
-              'a[data-region="course-name"][href]';
+              'a[data-region="course-name"][href], .my-course-lists a.course_link[href]';
         const visibleLinks = Array.from(region.querySelectorAll(selector)).filter(visible);
         const knownLinks = new Set(visibleLinks.map((link) => link.href));
         if (views.some((view) => Number(view.dataset.totalcoursecount) > knownLinks.size)) {
@@ -73,6 +76,7 @@ _SNAPSHOT = r"""() => {
         links: Array.from(links, (link) => ({
             href: (link.getAttribute('href') || '').slice(0, 501),
             title: (link.querySelector('.multiline[title]')?.getAttribute('title')
+                || link.querySelector('.course-name .course-title h3')?.textContent
                 || link.querySelector('[data-region="course-name"]')?.textContent
                 || link.textContent || '').slice(0, 251)
         }))
@@ -159,13 +163,13 @@ async def collect_courses(page, *, wait_seconds: float = 0.9) -> tuple[Course, .
         courses = _parse_snapshot(snapshot, page.url)
         if courses is not None:
             return courses
-    if not _dashboard(page.url):
-        await page.goto(DASHBOARD_URL, wait_until="domcontentloaded", timeout=1200)
+    if not _dashboard(page.url, include_landing=True):
+        await page.goto(SCHOOL_ORIGIN + "/", wait_until="domcontentloaded", timeout=1500)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_seconds
-    while _dashboard(page.url):
+    while _dashboard(page.url, include_landing=True):
         snapshot = await page.evaluate(_SNAPSHOT)
-        if not _dashboard(page.url):
+        if not _dashboard(page.url, include_landing=True):
             return None
         courses = _parse_snapshot(snapshot, page.url)
         if courses is not None or loop.time() >= deadline:

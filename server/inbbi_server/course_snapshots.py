@@ -1,74 +1,162 @@
-"""사용자별 I-Class 수강 목록 스냅샷을 보관하는 제한된 메모리 저장소."""
+"""사용자별 I-Class 수강 목록과 학습 결과를 보관하는 메모리 저장소."""
+
+from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 if TYPE_CHECKING:
+    from .iclass_assignments import Assignment, AssignmentBatch
     from .iclass_courses import Course
+    from .iclass_learning import LearningBatch, LearningItem
+
+
+_Item = TypeVar("_Item")
+_MAX_USERS = 500
+_MAX_COURSES = 100
+_STALE_AFTER = 900
+_EXPIRE_AFTER = 86_400
 
 
 @dataclass(frozen=True)
-class _Snapshot:
-    courses: tuple["Course", ...] | None
+class _Snapshot(Generic[_Item]):
+    items: tuple[_Item, ...] | None
     collected_at: str | None
     stored_at: float
-    failed: bool
+    failed: bool = False
+    partial: bool = False
 
 
 def _empty(status):
     return {"status": status, "collectedAt": None, "items": []}
 
 
+def _record(items, previous, now, *, partial=False):
+    if items is not None:
+        collected_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        return _Snapshot(tuple(items), collected_at, now, partial=partial)
+    if previous is not None and previous.items is not None:
+        return replace(previous, failed=True)
+    return _Snapshot(None, None, now, failed=True)
+
+
 class CourseSnapshotStore:
-    """프로세스별 최대 500명·사용자당 100과목. 15분 후 stale, 24시간 후 만료."""
+    """프로세스 메모리에 수강·과제·학습 항목별로 최대 500명을 보관한다."""
 
     def __init__(self, *, clock=monotonic):
         self._clock = clock
-        self._entries: OrderedDict[str, _Snapshot] = OrderedDict()
+        self._entries: OrderedDict[str, _Snapshot[Course]] = OrderedDict()
+        self._assignments: OrderedDict[str, _Snapshot[Assignment]] = OrderedDict()
+        self._learning: OrderedDict[str, _Snapshot[LearningItem]] = OrderedDict()
+        self._profiles: OrderedDict[str, _Snapshot[str]] = OrderedDict()
         self._lock = Lock()
 
-    def _get_valid(self, user_id, now):
-        previous = self._entries.get(user_id)
-        if previous is not None and now - previous.stored_at >= 86_400:
-            del self._entries[user_id]
+    @staticmethod
+    def _get_valid(entries, user_id, now):
+        previous = entries.get(user_id)
+        if previous is not None and now - previous.stored_at >= _EXPIRE_AFTER:
+            del entries[user_id]
             return None
         return previous
 
-    def record(self, user_id: str, courses: tuple["Course", ...] | None):
-        with self._lock:
-            now = self._clock()
-            previous = self._get_valid(user_id, now)
-            if courses is not None and len(courses) <= 100:
-                collected_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-                snapshot = _Snapshot(tuple(courses), collected_at, now, False)
-            elif previous is not None and previous.courses is not None:
-                snapshot = _Snapshot(previous.courses, previous.collected_at, previous.stored_at, True)
-            else:
-                snapshot = _Snapshot(None, None, now, True)
-            self._entries[user_id] = snapshot
-            self._entries.move_to_end(user_id)
-            if len(self._entries) > 500:
-                self._entries.popitem(last=False)
+    @staticmethod
+    def _put(entries, user_id, snapshot):
+        entries[user_id] = snapshot
+        entries.move_to_end(user_id)
+        if len(entries) > _MAX_USERS:
+            entries.popitem(last=False)
 
-    def get(self, user_id: str):
+    def record(
+        self, user_id: str, courses: tuple[Course, ...] | None, *,
+        assignments: AssignmentBatch | None = None,
+        learning: LearningBatch | None = None,
+        display_name: str | None = None,
+        coursework_pending: bool = False,
+    ):
         with self._lock:
             now = self._clock()
-            snapshot = self._get_valid(user_id, now)
+            if courses is not None and len(courses) > _MAX_COURSES:
+                courses = None
+            previous = self._get_valid(self._entries, user_id, now)
+            recorded = _record(courses, previous, now)
+            self._put(self._entries, user_id, recorded)
+            course_ids = None if courses is None else {course.course_id for course in courses}
+            self._record_scoped_items(self._assignments, user_id, course_ids, assignments, now, pending=coursework_pending)
+            self._record_scoped_items(self._learning, user_id, course_ids, learning, now, pending=coursework_pending)
+            previous = self._get_valid(self._profiles, user_id, now)
+            self._put(self._profiles, user_id,
+                      _record((display_name,) if display_name else None, previous, now))
+            return recorded
+
+    def complete_coursework(self, user_id, recorded, *, assignments, learning):
+        with self._lock:
+            now = self._clock()
+            if self._get_valid(self._entries, user_id, now) is not recorded or recorded.items is None:
+                return
+            course_ids = {course.course_id for course in recorded.items}
+            self._record_scoped_items(self._assignments, user_id, course_ids, assignments, now)
+            self._record_scoped_items(self._learning, user_id, course_ids, learning, now)
+
+    def _record_scoped_items(self, entries, user_id, course_ids, batch, now, *, pending=False):
+        previous = self._get_valid(entries, user_id, now)
+        if pending and (previous is None or previous.items is None):
+            entries.pop(user_id, None)
+            return
+        items = None
+        partial = False
+        if course_ids is not None:
+            if previous is not None and previous.items is not None:
+                previous = replace(previous, items=tuple(
+                    item for item in previous.items if item.course_id in course_ids
+                ))
+            if batch is not None:
+                items = tuple(item for item in batch.items if item.course_id in course_ids)
+                partial = batch.partial or len(items) != len(batch.items)
+        self._put(entries, user_id, _record(items, previous, now, partial=partial))
+
+    def _get(self, entries, user_id, serialize):
+        with self._lock:
+            now = self._clock()
+            snapshot = self._get_valid(entries, user_id, now)
             if snapshot is None:
                 return _empty("not_collected")
-            self._entries.move_to_end(user_id)
-        if snapshot.courses is None:
+            entries.move_to_end(user_id)
+        if snapshot.items is None:
             return _empty("unavailable")
+        status = "partial" if snapshot.partial else "ready"
+        if snapshot.failed or now - snapshot.stored_at >= _STALE_AFTER:
+            status = "stale"
         return {
-            "status": "stale" if snapshot.failed or now - snapshot.stored_at >= 900 else "ready",
+            "status": status,
             "collectedAt": snapshot.collected_at,
-            "items": [
-                {"id": course.course_id, "title": course.title, "url": course.url,
-                 "progress": course.progress}
-                for course in snapshot.courses
-            ],
+            "items": [serialize(item) for item in snapshot.items],
         }
+
+    def get(self, user_id: str):
+        return self._get(self._entries, user_id, lambda course: {
+            "id": course.course_id, "title": course.title, "url": course.url,
+            "progress": course.progress,
+        })
+
+    def get_assignments(self, user_id: str):
+        return self._get(self._assignments, user_id, lambda assignment: {
+            "id": assignment.assignment_id, "courseId": assignment.course_id,
+            "title": assignment.title, "url": assignment.url,
+            "dueAt": assignment.due_at, "submissionStatus": assignment.submission_status,
+        })
+
+    def get_learning_items(self, user_id: str):
+        return self._get(self._learning, user_id, lambda item: {
+            "id": item.item_id, "courseId": item.course_id, "title": item.title,
+            "url": item.url, "kind": item.kind, "completion": item.completion,
+            "dueAt": item.due_at,
+        })
+
+    def get_profile(self, user_id: str):
+        profile = self._get(self._profiles, user_id, lambda name: name)
+        return {"status": profile["status"], "collectedAt": profile["collectedAt"],
+                "displayName": next(iter(profile["items"]), None)}

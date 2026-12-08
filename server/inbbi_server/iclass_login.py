@@ -1,12 +1,19 @@
 """I-Class 로그인 어댑터. 성공 증거는 실계정 화면 확인 후 주입한다."""
 
+from __future__ import annotations
+
 import asyncio
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Awaitable, Callable, Protocol
+from typing import TYPE_CHECKING, Awaitable, Callable, Protocol
 from urllib.parse import urlsplit
 
+from .iclass_assignments import AssignmentBatch
+from .iclass_course_pages import trace
 from .iclass_courses import Course
+
+if TYPE_CHECKING:
+    from .iclass_learning import LearningBatch
 
 
 LOGIN_URL = "https://learn.inha.ac.kr/login.php"
@@ -30,6 +37,10 @@ class LoginResult:
     # 표시 이름이나 입력 아이디가 아닌 로그인 후 검증한 안정적인 식별자.
     user_id: str | None = None
     courses: tuple[Course, ...] | None = None
+    assignments: AssignmentBatch | None = None
+    learning: LearningBatch | None = None
+    display_name: str | None = None
+    coursework_task: asyncio.Task[LoginResult] | None = None
 
     def __post_init__(self):
         if self.status is LoginStatus.AUTHENTICATED:
@@ -37,10 +48,12 @@ class LoginResult:
                 raise ValueError("Authenticated result requires a verified identity")
         elif self.user_id is not None:
             raise ValueError("Unverified identity must not be returned")
-        if self.courses is not None and self.status not in (
+        if any(value is not None for value in (
+            self.courses, self.assignments, self.learning, self.display_name, self.coursework_task
+        )) and self.status not in (
             LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED
         ):
-            raise ValueError("Unverified courses must not be returned")
+            raise ValueError("Unverified coursework data must not be returned")
 
 
 class Page(Protocol):
@@ -63,6 +76,8 @@ class Browser(Protocol):
 
 ResultProbe = Callable[[Page], Awaitable[LoginResult]]
 CourseCollector = Callable[[Page], Awaitable[tuple[Course, ...] | None]]
+AssignmentCollector = Callable[[Page, tuple[Course, ...]], Awaitable[AssignmentBatch | None]]
+LearningCollector = Callable[[Page, tuple[Course, ...]], Awaitable["LearningBatch | None"]]
 
 
 async def unverified_probe(page: Page) -> LoginResult:
@@ -77,16 +92,26 @@ class IClassLogin:
         *,
         probe: ResultProbe = unverified_probe,
         course_collector: CourseCollector | None = None,
+        assignment_collector: AssignmentCollector | None = None,
+        learning_collector: LearningCollector | None = None,
+        profile_collector: Callable[[Page], Awaitable[str | None]] | None = None,
         max_concurrent: int = 2,
         timeout_seconds: float = 10,
+        defer_coursework: bool = False,
     ):
         if max_concurrent < 1 or timeout_seconds <= 0:
             raise ValueError("Concurrency and timeout must be positive")
         self._browser = browser
         self._probe = probe
         self._course_collector = course_collector
+        self._assignment_collector = assignment_collector
+        self._learning_collector = learning_collector
+        self._profile_collector = profile_collector
         self._limit = asyncio.Semaphore(max_concurrent)
         self._timeout = timeout_seconds
+        self._defer_coursework = defer_coursework
+        self._coursework_tasks: set[asyncio.Task] = set()
+        self._cleanup_tasks: set[asyncio.Task] = set()
 
     async def login(self, login_id: str, password: str) -> LoginResult:
         if (
@@ -99,8 +124,54 @@ class IClassLogin:
         # 같은 이벤트 루프에서 한도 확인 후 대기 없이 슬롯을 획득한다.
         if self._limit.locked():
             return LoginResult(LoginStatus.BUSY)
-        async with self._limit:
-            return await self._attempt(login_id, password)
+        await self._limit.acquire()
+        result = None
+        try:
+            result = await self._attempt(login_id, password)
+            return result
+        finally:
+            if result is None or result.coursework_task is None:
+                self._limit.release()
+
+    async def close(self):
+        tasks = tuple(self._coursework_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*self._cleanup_tasks, return_exceptions=True)
+
+    def _start_coursework(self, page, context, result):
+        started = False
+
+        async def run():
+            nonlocal started
+            started = True
+            try:
+                return await self._collect_activities(page, result)
+            finally:
+                await self._close_context(context)
+
+        task = asyncio.create_task(run())
+        self._coursework_tasks.add(task)
+
+        def finished(completed):
+            self._coursework_tasks.discard(completed)
+            if started:
+                self._limit.release()
+                return
+
+            async def close_unstarted_context():
+                try:
+                    await self._close_context(context)
+                finally:
+                    self._limit.release()
+
+            cleanup = asyncio.create_task(close_unstarted_context())
+            self._cleanup_tasks.add(cleanup)
+            cleanup.add_done_callback(self._cleanup_tasks.discard)
+
+        task.add_done_callback(finished)
+        return task
 
     async def _attempt(self, login_id: str, password: str) -> LoginResult:
         context = None
@@ -135,16 +206,15 @@ class IClassLogin:
                 if result.status in (LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED):
                     if not self._trusted_origin(page.url):
                         return LoginResult(LoginStatus.INDETERMINATE)
-            if self._course_collector is not None and result.status in (
-                LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED
-            ):
-                try:
-                    async with asyncio.timeout(1.5):
-                        courses = await self._course_collector(page)
-                except Exception:
-                    # Optional course data cannot invalidate verified school login.
-                    courses = None
-                result = replace(result, courses=courses)
+            if result.status in (LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED):
+                if self._defer_coursework:
+                    result = await self._collect_dashboard(page, result)
+                    if result.courses is not None:
+                        task = self._start_coursework(page, context, result)
+                        context = None
+                        return replace(result, coursework_task=task)
+                    return result
+                return await self._collect_optional(page, result)
             return result
         except asyncio.CancelledError:
             raise
@@ -153,11 +223,58 @@ class IClassLogin:
             return LoginResult(LoginStatus.UNAVAILABLE)
         finally:
             if context is not None:
-                try:
-                    async with asyncio.timeout(3):
-                        await context.close()
-                except Exception:
-                    pass
+                await self._close_context(context)
+
+    @staticmethod
+    async def _close_context(context):
+        try:
+            async with asyncio.timeout(3):
+                await context.close()
+        except Exception:
+            pass
+
+    async def _collect_activities(self, page, result, *, timeout=None):
+        async def collect(field, collector, courses):
+            nonlocal result
+            try:
+                batch = await collector(page, courses)
+            except Exception:
+                trace.info("%s collection failed before publication", field)
+                return
+            result = replace(result, **{field: batch})
+
+        try:
+            async with asyncio.timeout(timeout), asyncio.TaskGroup() as activities:
+                if self._assignment_collector is not None:
+                    activities.create_task(collect("assignments", self._assignment_collector, result.courses))
+                if self._learning_collector is not None:
+                    activities.create_task(collect("learning", self._learning_collector, result.courses))
+        except TimeoutError:
+            pass
+        return result
+
+    async def _collect_dashboard(self, page, result):
+        try:
+            async with asyncio.timeout(2):
+                if self._profile_collector is not None:
+                    try:
+                        async with asyncio.timeout(0.15):
+                            name = await self._profile_collector(page)
+                        result = replace(result, display_name=name)
+                    except Exception:
+                        pass
+                if self._course_collector is not None:
+                    courses = await self._course_collector(page)
+                    result = replace(result, courses=courses)
+        except Exception:
+            pass
+        return result
+
+    async def _collect_optional(self, page: Page, result: LoginResult) -> LoginResult:
+        result = await self._collect_dashboard(page, result)
+        if result.courses is not None:
+            result = await self._collect_activities(page, result, timeout=3.5)
+        return result
 
     @staticmethod
     def _trusted_origin(url: str) -> bool:

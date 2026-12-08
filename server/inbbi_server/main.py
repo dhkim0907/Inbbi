@@ -11,7 +11,7 @@ import secrets
 from urllib.parse import urlsplit
 
 from .iclass_login import IClassLogin, LoginResult, LoginStatus
-from .login_evidence import confirm_login
+from .login_evidence import collect_display_name, confirm_login
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,7 +88,11 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
         raise ValueError("DEBUG/PWDEBUG를 해제한 뒤 실행하세요.")
     from .api import ApiSettings, create_app
     from .course_snapshots import CourseSnapshotStore
+    from .iclass_assignments import collect_assignments
     from .iclass_courses import collect_courses
+    from .iclass_learning import collect_learning
+    from .public_academic_calendar import add_academic_calendar_routes
+    from .public_notices import add_public_notice_routes
     from .sessions import SessionStore
 
     path = os.environ.get("INBBI_SERVER_CONFIG")
@@ -118,9 +122,15 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
                 try:
                     provider.service = IClassLogin(
                         browser, probe=confirm_login, course_collector=collect_courses,
+                        assignment_collector=collect_assignments,
+                        learning_collector=collect_learning,
+                        profile_collector=collect_display_name,
+                        defer_coursework=True,
                     )
                     yield
                 finally:
+                    if provider.service is not None:
+                        await provider.service.close()
                     provider.service = None
                     await browser.close()
         finally:
@@ -138,6 +148,8 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
     app = create_app(
         provider, store, settings, lifespan=lifespan, course_snapshots=CourseSnapshotStore(),
     )
+    add_public_notice_routes(app)
+    add_academic_calendar_routes(app)
     if firebase_emulator:
         add_firebase_emulator_proxy(app)
     return app

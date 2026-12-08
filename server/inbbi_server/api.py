@@ -177,14 +177,34 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         result = await authenticator.login(account, password)
         if result.status in (LoginStatus.LOGIN_CONFIRMED, LoginStatus.AUTHENTICATED):
             pair = await run_in_threadpool(store.issue, account)
+            response = token_response(pair, request.headers.get("origin") is not None)
             if course_snapshots is not None:
                 try:
                     user_id = await run_in_threadpool(store.authenticate, pair.access_token)
-                    course_snapshots.record(user_id, result.courses)
+                    recorded = course_snapshots.record(
+                        user_id, result.courses, assignments=result.assignments,
+                        learning=result.learning, display_name=result.display_name,
+                        coursework_pending=result.coursework_task is not None,
+                    )
+                    if result.coursework_task is not None:
+                        def publish_coursework(task):
+                            collected = None
+                            try:
+                                if not task.cancelled():
+                                    collected = task.result()
+                            except Exception:
+                                pass
+                            course_snapshots.complete_coursework(
+                                user_id, recorded,
+                                assignments=collected.assignments if collected else None,
+                                learning=collected.learning if collected else None,
+                            )
+
+                        result.coursework_task.add_done_callback(publish_coursework)
                 except Exception:
                     # 수강 목록이 제공되지 않아도 이미 발급한 앱 세션을 반환한다.
                     pass
-            return token_response(pair, request.headers.get("origin") is not None)
+            return response
         statuses = {
             LoginStatus.INVALID_CREDENTIALS: ("invalid_credentials", 401),
             LoginStatus.INVALID_INPUT: ("invalid_input", 400),
@@ -242,14 +262,39 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         except InvalidSession:
             return error("invalid_credentials", 401)
 
+    async def collection_response(request: Request, getter):
+        try:
+            user = await authenticate_bearer(request)
+        except InvalidSession:
+            return error("invalid_credentials", 401)
+        if getter is None:
+            return {"status": "not_collected", "collectedAt": None, "items": []}
+        return getter(user)
+
     @app.get("/api/v1/courses")
     async def courses(request: Request):
+        return await collection_response(request, course_snapshots.get if course_snapshots else None)
+
+    @app.get("/api/v1/assignments")
+    async def assignments(request: Request):
+        return await collection_response(
+            request, course_snapshots.get_assignments if course_snapshots else None,
+        )
+
+    @app.get("/api/v1/learning-items")
+    async def learning_items(request: Request):
+        return await collection_response(
+            request, course_snapshots.get_learning_items if course_snapshots else None,
+        )
+
+    @app.get("/api/v1/learning-profile")
+    async def learning_profile(request: Request):
         try:
             user = await authenticate_bearer(request)
         except InvalidSession:
             return error("invalid_credentials", 401)
         if course_snapshots is None:
-            return {"status": "not_collected", "collectedAt": None, "items": []}
-        return course_snapshots.get(user)
+            return {"status": "not_collected", "collectedAt": None, "displayName": None}
+        return course_snapshots.get_profile(user)
 
     return app

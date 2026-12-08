@@ -1,6 +1,6 @@
 import unittest
 
-from server.inbbi_server.iclass_courses import Course, DASHBOARD_URL, collect_courses
+from server.inbbi_server.iclass_courses import Course, DASHBOARD_URL, SCHOOL_ORIGIN, collect_courses
 from server.inbbi_server.iclass_login import IClassLogin, LoginResult, LoginStatus
 
 
@@ -49,7 +49,25 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
         ):
             page = Dashboard(snapshot, url="https://learn.inha.ac.kr/login/index.php")
             self.assertEqual(await collect_courses(page, wait_seconds=0), result)
-            self.assertEqual(page.visits, [DASHBOARD_URL])
+            self.assertEqual(page.visits, [SCHOOL_ORIGIN + "/"])
+
+    async def test_waits_for_courses_on_home_without_switching_dashboard(self):
+        page = Dashboard(None)
+        snapshots = iter((
+            {"complete": True, "empty": False, "links": []},
+            {"complete": True, "empty": False, "links": [
+                {"href": "/course/view.php?id=42", "title": "강좌"},
+            ]},
+        ))
+
+        async def evaluate(_):
+            return next(snapshots)
+
+        page.evaluate = evaluate
+        self.assertEqual(await collect_courses(page), (
+            Course("42", "강좌", SCHOOL_ORIGIN + "/course/view.php?id=42"),
+        ))
+        self.assertEqual(page.visits, [])
 
     async def test_rejects_foreign_redirect_without_reading_it(self):
         page = Dashboard(
