@@ -6,6 +6,12 @@ import '../../core/widgets/month_calendar_grid.dart';
 import '../../core/widgets/notification_bell_button.dart';
 import '../../core/widgets/responsive_card_grid.dart';
 import '../../core/widgets/titled_card.dart';
+import '../auth/auth_scope.dart';
+import '../auth/auth_session_service.dart';
+import '../auth/learning_profile.dart';
+import '../calendar/calendar_controller.dart';
+import '../calendar/calendar_event.dart';
+import '../calendar/calendar_event_presentation.dart';
 import '../calendar/calendar_scope.dart';
 
 class _HomeTaskItem {
@@ -36,60 +42,41 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
   static const Color _borderColor = Color(0xFFE5E7EB);
   static const Color _metaColor = Color(0xFF64748B);
 
-  // TODO: 로그인 연동 후 실제 사용자 이름으로 교체
-  static const String _userName = '가영';
-  static const String _userFullName = '염가영';
+  AuthSessionService? _auth;
+  Future<LearningProfile?>? _profile;
 
-  // TODO: 실제 오늘 마감 과제 수로 교체
-  static const int _todayDueCount = 2;
-
-  // TODO: 실제 미수강 강의 수로 교체
-  static const int _notEnrolledCount = 1;
-
-  // TODO: 실제 오늘 할일 수로 교체
-  static const int _todoCount = 4;
-
-  // TODO: 실제 이번 주 진행률로 교체
-  static const double _weeklyProgress = 0.68;
-
-  static const List<String> _tabs = ['전체', '과제', '강의', '공지'];
-
-  // TODO: 실제 할일/공지 데이터로 교체
-  static const List<_HomeTaskItem> _items = [
-    _HomeTaskItem(
-      category: '과제',
-      title: 'SW융합 프로젝트 중간보고서',
-      meta: '오늘 23:59 마감 · D-Day',
-      badgeColor: Color(0xFFFEF3C7),
-      badgeTextColor: Color(0xFFD97706),
-    ),
-    _HomeTaskItem(
-      category: '강의',
-      title: '인터넷프로그래밍 9주차 강의',
-      meta: '수강률 0% · 6시간 남음',
-      badgeColor: Color(0xFFDBEAFE),
-      badgeTextColor: Color(0xFF2563EB),
-    ),
-    _HomeTaskItem(
-      category: '공지',
-      title: '장학금 신청 안내 확인',
-      meta: '학과공지 · D-3',
-      badgeColor: Color(0xFFDCFCE7),
-      badgeTextColor: Color(0xFF16A34A),
-    ),
-  ];
+  static const List<String> _tabs = ['전체', '과제', '강의', '할일'];
 
   String _selectedTab = _tabs[0];
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final auth = AuthScope.maybeOf(context);
+    if (identical(auth, _auth)) return;
+    _auth = auth;
+    _profile = auth?.fetchProfile();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return BaseView(
-      mobileBuilder: (context) => _buildMobileBody(),
-      desktopBuilder: (context) => _buildDesktopBody(),
+    final calendar = CalendarScope.of(context);
+    final tasks = _HomeTasks(calendar.events, DateTime.now());
+    return FutureBuilder<LearningProfile?>(
+      future: _profile,
+      builder: (context, snapshot) {
+        final name = snapshot.connectionState == ConnectionState.done
+            ? snapshot.data?.givenName
+            : null;
+        return BaseView(
+          mobileBuilder: (context) => _buildMobileBody(name, tasks),
+          desktopBuilder: (context) => _buildDesktopBody(name, calendar, tasks),
+        );
+      },
     );
   }
 
-  Widget _buildMobileBody() {
+  Widget _buildMobileBody(String? name, _HomeTasks tasks) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
       child: Column(
@@ -100,7 +87,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Text(
-                '안녕하세요, $_userName님',
+                name == null ? '안녕하세요' : '안녕하세요, ${name}님',
                 style: AppTextStyles.heading1.copyWith(fontSize: 24),
               ),
               const NotificationBellButton(),
@@ -108,7 +95,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            '오늘 마감 $_todayDueCount개 · 미수강 $_notEnrolledCount개',
+            '오늘 마감 ${tasks.dueToday}개 · 오늘 마감 강의 ${tasks.lecturesToday}개',
             style: const TextStyle(fontSize: 14, color: _metaColor),
           ),
           const SizedBox(height: 15),
@@ -134,9 +121,9 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    const Text(
-                      '$_todoCount개',
-                      style: TextStyle(
+                    Text(
+                      '${tasks.dueToday}개',
+                      style: const TextStyle(
                         fontSize: 38,
                         fontWeight: FontWeight.bold,
                         color: Colors.white,
@@ -189,15 +176,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
           const SizedBox(height: 16),
           Expanded(
             child: SingleChildScrollView(
-              child: ResponsiveCardGrid(
-                children: _items
-                    .where(
-                      (item) =>
-                          _selectedTab == '전체' || item.category == _selectedTab,
-                    )
-                    .map((item) => _HomeTaskCard(item: item))
-                    .toList(),
-              ),
+              child: _taskCards(tasks, category: _selectedTab),
             ),
           ),
           const SizedBox(height: 12),
@@ -224,7 +203,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                       ),
                     ),
                     Text(
-                      '${(_weeklyProgress * 100).round()}%',
+                      tasks.progressLabel,
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -237,7 +216,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(8),
                   child: LinearProgressIndicator(
-                    value: _weeklyProgress,
+                    value: tasks.weeklyProgress ?? 0,
                     minHeight: 8,
                     backgroundColor: _borderColor,
                     valueColor: const AlwaysStoppedAnimation<Color>(
@@ -253,8 +232,17 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
     );
   }
 
-  Widget _buildDesktopBody() {
-    final calendar = CalendarScope.of(context);
+  Widget _buildDesktopBody(
+    String? name,
+    CalendarController calendar,
+    _HomeTasks tasks,
+  ) {
+    final calendarStatus =
+        calendar.appLoaded ||
+            calendar.courseDeadlinesLoaded ||
+            calendar.googleLoaded
+        ? '일정 조회됨'
+        : '일정 확인 필요';
     return Padding(
       padding: const EdgeInsets.fromLTRB(40, 32, 40, 32),
       child: Column(
@@ -297,7 +285,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                       border: Border.all(color: _borderColor),
                     ),
                     child: Text(
-                      '$_userFullName · ${calendar.appLoaded && calendar.appError == null ? '일정 조회됨' : '일정 확인 필요'}',
+                      name == null ? calendarStatus : '$name · $calendarStatus',
                       style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -315,7 +303,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
               Expanded(
                 child: _StatCard(
                   label: '오늘 해야 할 일',
-                  value: '$_todoCount개',
+                  value: '${tasks.dueToday}개',
                   valueColor: _brandColor,
                 ),
               ),
@@ -323,7 +311,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
               Expanded(
                 child: _StatCard(
                   label: '이번 주 진행률',
-                  value: '${(_weeklyProgress * 100).round()}%',
+                  value: tasks.progressLabel,
                   valueColor: const Color(0xFF16A34A),
                 ),
               ),
@@ -331,11 +319,9 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
               Expanded(
                 child: _StatCard(
                   label: '동기화 상태',
-                  value: calendar.appLoading
+                  value: calendar.appLoading || calendar.courseDeadlinesLoading
                       ? '조회 중'
-                      : calendar.appLoaded && calendar.appError == null
-                      ? '정상'
-                      : '확인 필요',
+                      : calendarStatus,
                   valueColor: const Color(0xFFD97706),
                 ),
               ),
@@ -351,12 +337,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                   child: TitledCard(
                     title: '우선순위 To-Do',
                     child: SingleChildScrollView(
-                      child: ResponsiveCardGrid(
-                        columnsOverride: 1,
-                        children: _items
-                            .map((item) => _HomeTaskCard(item: item))
-                            .toList(),
-                      ),
+                      child: _taskCards(tasks, columns: 1),
                     ),
                   ),
                 ),
@@ -379,6 +360,79 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
         ],
       ),
     );
+  }
+
+  Widget _taskCards(_HomeTasks tasks, {String category = '전체', int? columns}) {
+    final items = tasks.pending.where(
+      (event) => category == '전체' || event.category == category,
+    );
+    if (items.isEmpty) return const Text('표시할 할 일이 없어요.');
+    return ResponsiveCardGrid(
+      columnsOverride: columns,
+      children: [
+        for (final event in items)
+          _HomeTaskCard(
+            item: _HomeTaskItem(
+              category: event.category,
+              title: event.title,
+              meta: CalendarEventPresentation(
+                event: event,
+                now: tasks.now,
+              ).timeLabel,
+              badgeColor: const Color(0xFFDBEAFE),
+              badgeTextColor: const Color(0xFF2563EB),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _HomeTasks {
+  _HomeTasks(List<CalendarEvent> events, this.now)
+    : items = events
+          .where(
+            (event) =>
+                const {'할일', '과제', '강의'}.contains(event.category) &&
+                !event.id.startsWith('sample:'),
+          )
+          .toList();
+
+  final List<CalendarEvent> items;
+  final DateTime now;
+
+  Iterable<CalendarEvent> get pending =>
+      items.where((event) => !event.isCompleted);
+  Iterable<CalendarEvent> get _today =>
+      pending.where((event) => DateUtils.isSameDay(_dueDate(event), now));
+  int get dueToday => _today.length;
+  int get lecturesToday =>
+      _today.where((event) => event.category == '강의').length;
+
+  double? get weeklyProgress {
+    final monday = DateTime(now.year, now.month, now.day - now.weekday + 1);
+    final nextMonday = DateTime(monday.year, monday.month, monday.day + 7);
+    final week = items.where((event) {
+      final due = _dueDate(event);
+      // I-Class 마감 API는 완료된 항목을 제외하므로 완료율에 포함할 수 없다.
+      return event.source != CalendarSource.courseDeadline &&
+          !due.isBefore(monday) &&
+          due.isBefore(nextMonday);
+    });
+    if (week.isEmpty) return null;
+    return week.where((event) => event.isCompleted).length / week.length;
+  }
+
+  String get progressLabel {
+    final progress = weeklyProgress;
+    return progress == null ? '—' : '${(progress * 100).round()}%';
+  }
+
+  DateTime _dueDate(CalendarEvent event) {
+    if (event.source == CalendarSource.courseDeadline)
+      return event.start.toLocal();
+    if (!event.allDay) return event.end.toLocal();
+    return DateTime(event.end.year, event.end.month, event.end.day - 1);
   }
 }
 

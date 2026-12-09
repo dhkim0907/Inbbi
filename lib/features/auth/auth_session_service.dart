@@ -1,18 +1,20 @@
 import 'package:flutter/foundation.dart';
 
 import 'firebase_session_link.dart';
+import 'learning_profile.dart';
 import 'refresh_token_store.dart';
 import 'test_auth_api.dart';
 
 class AuthSessionService {
   AuthSessionService({
-    required Uri? baseUrl,
+    required this.baseUrl,
     TestAuthApi? api,
     RefreshTokenStore? store,
     this.firebase,
   }) : _api = api ?? (baseUrl == null ? null : TestAuthApi(baseUrl)),
        _store = store ?? createRefreshTokenStore();
 
+  final Uri? baseUrl;
   final TestAuthApi? _api;
   final RefreshTokenStore _store;
   final FirebaseSessionLink? firebase;
@@ -116,6 +118,12 @@ class AuthSessionService {
       });
     }
     return restore();
+  }
+
+  Future<LearningProfile?> fetchProfile() async {
+    final token = await refreshIfNeeded();
+    if (token == null) return null;
+    return _api?.fetchProfile(token);
   }
 
   Future<void> logout() => _serialize(() async {

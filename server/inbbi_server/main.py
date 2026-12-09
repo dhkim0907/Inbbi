@@ -12,7 +12,7 @@ import secrets
 from urllib.parse import urlsplit
 
 from .iclass_login import IClassLogin, LoginResult, LoginStatus
-from .login_evidence import collect_display_name, confirm_login
+from .login_evidence import collect_learning_profile, confirm_login
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,7 +125,7 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
                         browser, probe=confirm_login, course_collector=collect_courses,
                         assignment_collector=collect_assignments,
                         learning_collector=collect_learning,
-                        profile_collector=collect_display_name,
+                        profile_collector=collect_learning_profile,
                         course_notice_collector=collect_course_notices,
                         defer_coursework=True,
                     )

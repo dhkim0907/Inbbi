@@ -57,6 +57,17 @@ class _GoogleApi implements GoogleCalendarApi {
   }
 }
 
+class _PendingGoogleApi implements GoogleCalendarApi {
+  final requests = <Completer<GoogleCalendarFetchResult>>[];
+
+  @override
+  Future<GoogleCalendarFetchResult> fetchMonth(DateTime month, String token) {
+    final request = Completer<GoogleCalendarFetchResult>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
 class _Auth implements GoogleCalendarAuth {
   GoogleCalendarAccount? account;
   @override
@@ -325,6 +336,7 @@ void main() {
   });
 
   test('다음 로그인에서 서버 연결을 복원하고 Google 직접 조회를 합치지 않는다', () async {
+    final month = DateTime(2026, 9);
     final server = _ServerLink()..receivedCode = 'previous-code';
     final session = CalendarSession();
     final app = _AppApi()
@@ -334,8 +346,8 @@ void main() {
           source: CalendarSource.appServer,
           title: '서버 일정',
           category: 'Google',
-          start: DateTime(2026, 9, 27),
-          end: DateTime(2026, 9, 28),
+          start: DateTime(month.year, month.month, 27),
+          end: DateTime(month.year, month.month, 28),
           allDay: true,
         ),
       ];
@@ -347,6 +359,7 @@ void main() {
       serverLink: server,
     );
     addTearDown(controller.dispose);
+    await controller.setMonth(month);
     await controller.initialize();
     controller.setAppToken('new-session');
     await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -491,6 +504,39 @@ void main() {
       ),
       true,
     );
+  });
+
+  test('이전 Google 요청의 오류는 현재 월이나 연결 해제 상태를 바꾸지 않는다', () async {
+    final google = _PendingGoogleApi();
+    final auth = _Auth();
+    final controller = CalendarController(
+      appApi: _AppApi(),
+      session: CalendarSession(),
+      googleAuth: auth,
+      googleApi: google,
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    const account = GoogleCalendarAccount('user', 'test@example.com');
+    auth.account = account;
+    controller.googleAccount = account;
+
+    final oldRequest = controller.refreshGoogle();
+    await Future<void>.delayed(Duration.zero);
+    final nextMonth = controller.setMonth(DateTime(2027, 1));
+    await Future<void>.delayed(Duration.zero);
+
+    google.requests.first.completeError(const GoogleCalendarAccessDenied());
+    await oldRequest;
+    expect(controller.googleLoading, isTrue);
+    expect(controller.googleError, isNull);
+
+    await controller.disconnectGoogle();
+    google.requests.last.completeError(const GoogleCalendarAccessDenied());
+    await nextMonth;
+    expect(controller.googleLoading, isFalse);
+    expect(controller.googleError, isNull);
+    expect(controller.googleAuthorizationRequired, isFalse);
   });
 
   test('Google API의 403은 토큰 만료와 구분한다', () async {
@@ -980,9 +1026,34 @@ void main() {
           allDay: true,
         ),
       ];
+    final session = CalendarSession()..setToken('app-token');
+    final deadlineApi = HttpAppCalendarApi(
+      baseUrl: Uri.parse('https://inbbi.test/'),
+      session: session,
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/v1/course-deadlines');
+        expect(request.headers['Authorization'], 'Bearer app-token');
+        return http.Response(
+          jsonEncode({
+            'status': 'ready',
+            'items': [
+              {
+                'id': 'assignment:1:2',
+                'kind': 'assignment',
+                'title': 'I-Class 과제 마감',
+                'dueAt': DateTime(2026, 9, 20, 18).toUtc().toIso8601String(),
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
     final controller = CalendarController(
       appApi: app,
-      session: CalendarSession(),
+      session: session,
+      fetchCourseDeadlines: deadlineApi.fetchCourseDeadlines,
       googleAuth: _Auth(),
       googleApi: _GoogleApi(),
     );
@@ -1005,7 +1076,8 @@ void main() {
       find.byType(MonthCalendarGrid),
     );
     expect(grid.month.month, 9);
-    expect(grid.eventDays, contains(18));
+    expect(grid.eventDays, containsAll([18, 20]));
+    expect(find.text('I-Class 과제 마감'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

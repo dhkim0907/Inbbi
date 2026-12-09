@@ -13,6 +13,7 @@ from server.inbbi_server.iclass_assignments import Assignment, AssignmentBatch
 from server.inbbi_server.iclass_course_notices import CourseNotice, CourseNoticeBatch
 from server.inbbi_server.iclass_courses import Course
 from server.inbbi_server.iclass_learning import LearningBatch, LearningItem
+from server.inbbi_server.learning_profile import LearningProfile
 from server.inbbi_server.persistent_course_snapshots import PersistentCourseSnapshotStore
 
 
@@ -43,7 +44,10 @@ class PersistentCourseSnapshotsTests(unittest.TestCase):
         return PersistentCourseSnapshotStore(engine, clock=lambda: self.now)
 
     def test_restores_collections_from_a_new_engine_and_preserves_user_scope(self):
-        generation = self.first.record("user-a", (_COURSE,), display_name="테스트", coursework_pending=True)
+        generation = self.first.record(
+            "user-a", (_COURSE,), profile=LearningProfile("테스트", "컴퓨터공학과", 3),
+            coursework_pending=True,
+        )
         self.first.complete_coursework(
             "user-a", generation, assignments=AssignmentBatch((_ASSIGNMENT,)),
             learning=LearningBatch((_LECTURE,)), course_notices=CourseNoticeBatch((_NOTICE,)),
@@ -55,7 +59,11 @@ class PersistentCourseSnapshotsTests(unittest.TestCase):
         self.assertEqual(reopened.get_learning_items("user-a")["items"][0]["completion"], "completed")
         self.assertEqual(reopened.get_course_notices("user-a")["items"][0]["publishedOn"], "2026-12-01")
         self.assertEqual(reopened.get_course_deadlines("user-a")["items"][0]["id"], "assignment:1:2")
-        self.assertEqual(reopened.get_profile("user-a")["displayName"], "테스트")
+        profile = reopened.get_profile("user-a")
+        self.assertEqual(profile["displayName"], "테스트")
+        self.assertEqual(profile["department"], "컴퓨터공학과")
+        self.assertEqual(profile["grade"], 3)
+        self.assertIsNone(reopened.get_profile("user-b")["department"])
         self.assertEqual(reopened.get_assignments("user-b")["status"], "not_collected")
 
     def test_delayed_and_replayed_publications_cannot_replace_latest_membership(self):

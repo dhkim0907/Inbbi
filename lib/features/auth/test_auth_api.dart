@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'auth_http_client.dart';
+import 'learning_profile.dart';
 
 class AuthTokens {
   const AuthTokens({
@@ -22,6 +23,20 @@ class TestAuthApi {
 
   final Uri baseUrl;
   final http.Client _client;
+
+  Future<LearningProfile?> fetchProfile(String accessToken) async {
+    final response = await _client
+        .get(
+          baseUrl.resolve('api/v1/learning-profile'),
+          headers: {'Authorization': 'Bearer $accessToken'},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) {
+      throw const AuthException('프로필을 불러오지 못했어요.');
+    }
+    final data = jsonDecode(utf8.decode(response.bodyBytes));
+    return data is Map<String, dynamic> ? LearningProfile.fromJson(data) : null;
+  }
 
   Future<AuthTokens> login(String loginId, String password) async {
     final response = await _client

@@ -7,10 +7,13 @@ class AuthScope extends InheritedWidget {
 
   final AuthSessionService service;
 
+  static AuthSessionService? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AuthScope>()?.service;
+
   static AuthSessionService of(BuildContext context) {
-    final scope = context.dependOnInheritedWidgetOfExactType<AuthScope>();
-    assert(scope != null, 'AuthScope is missing');
-    return scope!.service;
+    final service = maybeOf(context);
+    assert(service != null, 'AuthScope is missing');
+    return service!;
   }
 
   @override

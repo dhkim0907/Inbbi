@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
@@ -60,6 +62,7 @@ class _CalendarPageState extends State<CalendarPage> {
   Future<void> _addEvent(CalendarController controller, String category) async {
     if (_addingEvent) return;
     _addingEvent = true;
+    final googleTasks = controller.googleTasks;
     try {
       final draft = await showDialog<CalendarEventDraft>(
         context: context,
@@ -67,6 +70,13 @@ class _CalendarPageState extends State<CalendarPage> {
         builder: (_) => CalendarEventDialog(
           initialDate: _selectedDate,
           initialCategory: category,
+          onSaveGoogleTask: googleTasks == null
+              ? null
+              : (draft) => googleTasks.create(
+                  title: draft.title,
+                  date: draft.start,
+                  notes: draft.memo,
+                ),
           onSave: (draft) async {
             await controller.createEvent(draft);
           },
@@ -74,11 +84,34 @@ class _CalendarPageState extends State<CalendarPage> {
       );
       if (draft == null || !mounted) return;
       _selectDate(controller, draft.start);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('일정을 저장했어요.')));
+      final savedGoogleTask = googleTasks != null && draft.category == '할일';
+      if (savedGoogleTask) unawaited(controller.refreshTasks());
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            savedGoogleTask ? 'Google Tasks에 할일을 저장했어요.' : '일정을 저장했어요.',
+          ),
+        ),
+      );
     } finally {
       _addingEvent = false;
+    }
+  }
+
+  final _changingTasks = <String>{};
+
+  Future<void> _toggleTask(CalendarEvent event) async {
+    if (!_changingTasks.add(event.id)) return;
+    try {
+      await CalendarScope.of(context).toggleTaskCompletion(event);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('할 일 상태를 변경하지 못했어요. 다시 시도해 주세요.')),
+        );
+      }
+    } finally {
+      _changingTasks.remove(event.id);
     }
   }
 
@@ -86,25 +119,29 @@ class _CalendarPageState extends State<CalendarPage> {
     context: context,
     builder: (_) => CalendarEventDetailsDialog(
       event: event,
-      onEdit: (current) async {
-        CalendarEvent? updated;
-        final controller = CalendarScope.of(context);
-        final draft = await showDialog<CalendarEventDraft>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => CalendarEventDialog(
-            initialDate: current.start,
-            initialEvent: current,
-            onSave: (draft) async {
-              updated = await controller.updateEvent(current, draft);
+      onEdit: event.source == CalendarSource.courseDeadline
+          ? null
+          : (current) async {
+              CalendarEvent? updated;
+              final controller = CalendarScope.of(context);
+              final draft = await showDialog<CalendarEventDraft>(
+                context: context,
+                barrierDismissible: false,
+                builder: (_) => CalendarEventDialog(
+                  initialDate: current.start,
+                  initialEvent: current,
+                  onSave: (draft) async {
+                    updated = await controller.updateEvent(current, draft);
+                  },
+                ),
+              );
+              if (draft == null || !mounted) return null;
+              _selectDate(controller, updated!.start);
+              return updated;
             },
-          ),
-        );
-        if (draft == null || !mounted) return null;
-        _selectDate(controller, updated!.start);
-        return updated;
-      },
-      onDelete: (current) => CalendarScope.of(context).deleteEvent(current),
+      onDelete: event.source == CalendarSource.courseDeadline
+          ? null
+          : (current) => CalendarScope.of(context).deleteEvent(current),
     ),
   );
 
@@ -143,21 +180,28 @@ class _CalendarPageState extends State<CalendarPage> {
                   _selectedCategories.contains(_categoryOf(event))),
         )
         .toList();
+    final mobile = AppBreakpoints.of(context) == ScreenSize.mobile;
     return BaseView(
+      maxWidth: mobile ? 430 : 1500,
       backgroundColor: CalendarDesign.background,
-      floatingActionButton: SizedBox(
-        key: _addButtonKey,
-        width: AppBreakpoints.of(context) == ScreenSize.mobile ? 52 : 57,
-        height: AppBreakpoints.of(context) == ScreenSize.mobile ? 52 : 57,
-        child: FloatingActionButton(
-          heroTag: 'calendar-add-event',
-          tooltip: '일정 및 할일 추가',
-          backgroundColor: CalendarDesign.brand,
-          foregroundColor: Colors.white,
-          shape: const CircleBorder(),
-          elevation: 6,
-          onPressed: () => _chooseAdd(controller),
-          child: const CalendarDesignIcon('add'),
+      floatingActionButton: Padding(
+        padding: EdgeInsets.only(
+          right: mobile ? 6 : 19,
+          bottom: mobile ? 7 : 9,
+        ),
+        child: SizedBox.square(
+          key: _addButtonKey,
+          dimension: mobile ? 52 : 57,
+          child: FloatingActionButton(
+            heroTag: 'calendar-add-event',
+            tooltip: '일정 및 할일 추가',
+            backgroundColor: CalendarDesign.brand,
+            foregroundColor: Colors.white,
+            shape: const CircleBorder(),
+            elevation: 6,
+            onPressed: () => _chooseAdd(controller),
+            child: const CalendarDesignIcon('add'),
+          ),
         ),
       ),
       mobileBuilder: (_) => _mobile(controller, dayEvents),
@@ -165,7 +209,7 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
-  Widget _header() => Row(
+  Widget _header({required bool mobile}) => Row(
     children: [
       Expanded(
         child: Column(
@@ -174,16 +218,18 @@ class _CalendarPageState extends State<CalendarPage> {
             Text(
               '캘린더',
               style: AppTextStyles.heading1.copyWith(
-                fontSize: 27,
+                fontSize: mobile ? 27 : 29,
+                fontWeight: FontWeight.w700,
+                height: 1.31,
                 color: CalendarDesign.text,
                 letterSpacing: -1,
               ),
             ),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               '강의부터 나의 일정까지, 하루를 한눈에 확인해요.',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: mobile ? 12 : 13,
                 height: 1.6,
                 color: CalendarDesign.muted,
               ),
@@ -191,9 +237,13 @@ class _CalendarPageState extends State<CalendarPage> {
           ],
         ),
       ),
-      const NotificationBellButton(
-        backgroundColor: CalendarDesign.brand,
-        icon: CalendarDesignIcon('bell'),
+      SizedBox(
+        width: mobile ? 41 : 43,
+        height: mobile ? 42 : 44,
+        child: const NotificationBellButton(
+          backgroundColor: CalendarDesign.brand,
+          icon: CalendarDesignIcon('bell'),
+        ),
       ),
     ],
   );
@@ -201,21 +251,39 @@ class _CalendarPageState extends State<CalendarPage> {
   Widget _loadingState(CalendarController controller) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      if (controller.appLoading || controller.googleLoading)
+      if (controller.appLoading ||
+          controller.googleLoading ||
+          controller.tasksLoading ||
+          controller.courseDeadlinesLoading)
         const LinearProgressIndicator(),
       if (!controller.serverConnectionAvailable &&
           controller.googleAccount != null &&
           controller.googleLoaded &&
           controller.googleReceivedCount == 0)
         const Text('이 달의 Google 기본 캘린더에 일정이 없어요.'),
+      if (controller.courseDeadlinesFailed)
+        TextButton(
+          onPressed: controller.refreshCourseDeadlines,
+          child: const Text('I-Class 마감을 불러오지 못했어요. 다시 시도'),
+        ),
+      if (controller.tasksFailed)
+        TextButton(
+          onPressed: controller.refreshTasks,
+          child: const Text('Google 할 일을 불러오지 못했어요. 다시 시도'),
+        ),
     ],
   );
 
   Widget _dayList(List<CalendarEvent> dayEvents) {
-    final todoCount = dayEvents.where((event) => event.category == '할일').length;
-    final scheduleCount = dayEvents.length - todoCount;
+    final schedule = dayEvents.where((event) => event.category != '할일');
+    final tasks = dayEvents.where((event) => event.category == '할일');
+    final showHeadings =
+        _selectedCategories.contains('할일') && _selectedCategories.length > 1;
     final mobile = AppBreakpoints.of(context) == ScreenSize.mobile;
     DateTime pendingDate(CalendarEvent event) {
+      if (event.source == CalendarSource.courseDeadline) {
+        return event.start.toLocal();
+      }
       final end = event.allDay
           ? event.end.subtract(const Duration(days: 1))
           : event.end.toLocal();
@@ -254,9 +322,7 @@ class _CalendarPageState extends State<CalendarPage> {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Text(
-            dayEvents.isEmpty
-                ? '여유로운 하루를 계획해보세요.'
-                : '${scheduleCount + todoCount}개의 일정과 할일',
+            dayEvents.isEmpty ? '여유로운 하루를 계획해보세요.' : '${dayEvents.length}개',
             style: TextStyle(
               fontSize: mobile ? 11 : 12,
               color: CalendarDesign.muted,
@@ -271,19 +337,10 @@ class _CalendarPageState extends State<CalendarPage> {
                 : '일정',
           ),
         ],
-        for (final event in dayEvents)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Semantics(
-              button: true,
-              label: '${event.title} 상세보기',
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () => _showEventDetails(event),
-                child: _CalendarEventCard(event: event),
-              ),
-            ),
-          ),
+        if (schedule.isNotEmpty)
+          _daySection('일정', schedule, showHeading: showHeadings),
+        if (tasks.isNotEmpty)
+          _daySection('할일', tasks, showHeading: showHeadings),
         if (_selectedCategories.length == _categories.length) ...[
           const SizedBox(height: 24),
           const Divider(height: 1, color: Color(0xFFE5EAF0)),
@@ -354,7 +411,13 @@ class _CalendarPageState extends State<CalendarPage> {
                     child: InkWell(
                       borderRadius: BorderRadius.circular(17),
                       onTap: () => _showEventDetails(event),
-                      child: _CalendarEventCard(event: event, compact: true),
+                      child: _CalendarEventCard(
+                        event: event,
+                        compact: true,
+                        onToggle: event.source == CalendarSource.googleTasks
+                            ? () => _toggleTask(event)
+                            : null,
+                      ),
                     ),
                   ),
                 ),
@@ -364,14 +427,55 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  Widget _daySection(
+    String title,
+    Iterable<CalendarEvent> events, {
+    required bool showHeading,
+  }) => Column(
+    key: ValueKey('calendar-day-section-$title'),
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      if (showHeading)
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 10),
+          child: Text(
+            title,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: CalendarDesign.text,
+            ),
+          ),
+        ),
+      for (final event in events)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Semantics(
+            button: true,
+            label: '${event.title} 상세보기',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => _showEventDetails(event),
+              child: _CalendarEventCard(
+                event: event,
+                onToggle: event.source == CalendarSource.googleTasks
+                    ? () => _toggleTask(event)
+                    : null,
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
+
   Widget _mobile(CalendarController controller, List<CalendarEvent> events) =>
       SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 32, 20, 32),
+        padding: const EdgeInsets.fromLTRB(20, 32, 20, 136),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _header(),
-            const SizedBox(height: 25),
+            _header(mobile: true),
+            const SizedBox(height: 20),
             _filters(),
             _loadingState(controller),
             const SizedBox(height: 20),
@@ -414,13 +518,16 @@ class _CalendarPageState extends State<CalendarPage> {
         child: Wrap(spacing: 9, runSpacing: 8, children: pills),
       );
     }
-    return Row(
-      children: [
-        for (var i = 0; i < pills.length; i++) ...[
-          if (i > 0) const SizedBox(width: 5),
-          Expanded(child: pills[i]),
+    return Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Row(
+        children: [
+          for (var i = 0; i < pills.length; i++) ...[
+            if (i > 0) const SizedBox(width: 5),
+            Expanded(child: pills[i]),
+          ],
         ],
-      ],
+      ),
     );
   }
 
@@ -436,13 +543,16 @@ class _CalendarPageState extends State<CalendarPage> {
     Widget chip(double? labelWidth) => Semantics(
       selected: selected,
       child: SizedBox(
-        height: expand ? 39 : 41,
+        height: expand ? 35.5 : 41,
         child: ActionChip(
           key: ValueKey('calendar-filter-$label-$selected'),
           onPressed: onTap,
           surfaceTintColor: Colors.transparent,
           materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 9),
+          padding: EdgeInsets.symmetric(
+            horizontal: 7,
+            vertical: expand ? 6 : 9,
+          ),
           labelPadding: EdgeInsets.zero,
           labelStyle: TextStyle(
             fontFamily: 'NotoSansKR',
@@ -677,60 +787,82 @@ class _CalendarPageState extends State<CalendarPage> {
         decoration: const BoxDecoration(
           border: Border(top: BorderSide(color: Color(0xFFF0F2F5))),
         ),
-        child: Column(
+        child: Stack(
+          alignment: Alignment.topCenter,
           children: [
-            Center(
-              child: Container(
-                width: 26,
-                height: 26,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: selected ? CalendarDesign.brand : Colors.transparent,
-                  shape: BoxShape.circle,
-                ),
-                child: Text(
-                  '${date.day}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-                    color: selected
-                        ? Colors.white
-                        : outsideMonth
-                        ? AppColors.calendarStatus.withValues(alpha: 0.6)
-                        : AppColors.textPrimary,
+            if (selected && AppBreakpoints.of(context) == ScreenSize.desktop)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 45,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0F5FF),
+                    borderRadius: BorderRadius.circular(9),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Column(
               children: [
-                for (final event in events.take(4))
-                  Container(
-                    width: 6,
-                    height: 6,
-                    margin: const EdgeInsets.symmetric(horizontal: 1),
+                Center(
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: event.isCompleted
-                          ? CalendarDesign.category(event.category)
+                      color: selected
+                          ? CalendarDesign.brand
                           : Colors.transparent,
-                      border: Border.all(
-                        color: CalendarDesign.category(event.category),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '${date.day}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: selected
+                            ? FontWeight.bold
+                            : FontWeight.normal,
+                        color: selected
+                            ? Colors.white
+                            : outsideMonth
+                            ? AppColors.calendarStatus.withValues(alpha: 0.6)
+                            : AppColors.textPrimary,
                       ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (final event in events.take(4))
+                      Container(
+                        width: 6,
+                        height: 6,
+                        margin: const EdgeInsets.symmetric(horizontal: 1),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: event.isCompleted
+                              ? CalendarDesign.category(event.category)
+                              : Colors.transparent,
+                          border: Border.all(
+                            color: CalendarDesign.category(event.category),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (cellHeight > 50 && events.length > 4)
+                  Text(
+                    '+${events.length - 4}',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: AppColors.textSecondary,
                     ),
                   ),
               ],
             ),
-            if (cellHeight > 50 && events.length > 4)
-              Text(
-                '+${events.length - 4}',
-                style: const TextStyle(
-                  fontSize: 10,
-                  color: AppColors.textSecondary,
-                ),
-              ),
           ],
         ),
       ),
@@ -743,7 +875,7 @@ class _CalendarPageState extends State<CalendarPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _header(),
+            _header(mobile: false),
             const SizedBox(height: 25),
             _filters(),
             _loadingState(controller),
@@ -833,9 +965,14 @@ class _EmptyStateBorderPainter extends CustomPainter {
 }
 
 class _CalendarEventCard extends StatelessWidget {
-  const _CalendarEventCard({required this.event, this.compact = false});
+  const _CalendarEventCard({
+    required this.event,
+    this.compact = false,
+    this.onToggle,
+  });
   final CalendarEvent event;
   final bool compact;
+  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -942,6 +1079,16 @@ class _CalendarEventCard extends StatelessWidget {
       ),
     );
 
+    final completionIndicator = Container(
+      width: 18,
+      height: 18,
+      decoration: BoxDecoration(
+        color: event.isCompleted ? color : Colors.transparent,
+        shape: BoxShape.circle,
+        border: Border.all(color: color, width: 1.3),
+      ),
+    );
+
     return Container(
       width: double.infinity,
       padding: EdgeInsets.fromLTRB(mobile ? 15 : 19, 18, mobile ? 15 : 19, 15),
@@ -955,15 +1102,13 @@ class _CalendarEventCard extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: Container(
-              width: 18,
-              height: 18,
-              decoration: BoxDecoration(
-                color: event.isCompleted ? color : Colors.transparent,
-                shape: BoxShape.circle,
-                border: Border.all(color: color, width: 1.3),
-              ),
-            ),
+            child: onToggle == null
+                ? completionIndicator
+                : Semantics(
+                    label: event.isCompleted ? '완료 취소' : '완료 처리',
+                    checked: event.isCompleted,
+                    child: InkWell(onTap: onToggle, child: completionIndicator),
+                  ),
           ),
           const SizedBox(width: 12),
           Expanded(

@@ -8,9 +8,14 @@ class CalendarEventPresentation {
 
   bool get hasDeadline => const ['강의', '과제', '할일'].contains(event.category);
 
-  DateTime get _deadline => event.allDay
-      ? DateTime(event.end.year, event.end.month, event.end.day)
-      : event.end.toLocal();
+  DateTime get _deadline {
+    if (event.source == CalendarSource.courseDeadline) {
+      return event.start.toLocal();
+    }
+    return event.allDay
+        ? DateTime(event.end.year, event.end.month, event.end.day)
+        : event.end.toLocal();
+  }
 
   bool get isOverdue =>
       hasDeadline && !event.isCompleted && !now.isBefore(_deadline);

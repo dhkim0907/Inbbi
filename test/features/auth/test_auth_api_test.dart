@@ -4,6 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+// The in-memory platform is only used by this widget test.
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:inbbi/features/auth/test_auth_api.dart';
 import 'package:inbbi/features/auth/auth_session_service.dart';
 import 'package:inbbi/features/auth/refresh_token_store.dart';
@@ -15,6 +20,9 @@ import 'package:inbbi/features/calendar/calendar_controller.dart';
 import 'package:inbbi/features/calendar/calendar_scope.dart';
 import 'package:inbbi/features/calendar/google_calendar_api.dart';
 import 'package:inbbi/features/calendar/google_calendar_auth.dart';
+import 'package:inbbi/features/notification/notification_scope.dart';
+import 'package:inbbi/features/notification/notification_service.dart';
+import 'package:inbbi/features/settings/settings_page.dart';
 
 class MemoryRefreshTokenStore implements RefreshTokenStore {
   String? token;
@@ -24,6 +32,14 @@ class MemoryRefreshTokenStore implements RefreshTokenStore {
   Future<void> write(String value) async => token = value;
   @override
   Future<void> clear() async => token = null;
+}
+
+class _NotificationStorage implements NotificationStorage {
+  @override
+  Future<String?> load() async => null;
+
+  @override
+  Future<void> save(String value) async {}
 }
 
 void main() {
@@ -65,6 +81,72 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('홈 진입 완료'), findsOneWidget);
       expect(session.token, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('마이 탭에서 실제 이름·소속·학년을 표시한다 ($width)', (tester) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final preferences = SharedPreferencesAsyncPlatform.instance;
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      addTearDown(() => SharedPreferencesAsyncPlatform.instance = preferences);
+      final baseUrl = Uri.parse('https://inbbi.test/');
+      final auth = AuthSessionService(
+        baseUrl: baseUrl,
+        store: MemoryRefreshTokenStore(),
+        api: TestAuthApi(
+          baseUrl,
+          client: MockClient((request) async {
+            if (request.url.path == '/api/v1/auth/login') {
+              return http.Response(
+                '{"accessToken":"app-token","expiresIn":3600}',
+                200,
+              );
+            }
+            expect(request.url.path, '/api/v1/learning-profile');
+            expect(request.headers['Authorization'], 'Bearer app-token');
+            return http.Response(
+              '{"displayName":"김도현","department":"컴퓨터공학과","grade":3}',
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        ),
+      );
+      await auth.login('test-id', 'test-password');
+      final calendarSession = CalendarSession();
+      final googleAuth = GoogleSignInCalendarAuth();
+      final calendar = CalendarController(
+        appApi: HttpAppCalendarApi(baseUrl: null, session: calendarSession),
+        session: calendarSession,
+        googleAuth: googleAuth,
+        googleApi: HttpGoogleCalendarApi(),
+      );
+      final notifications = NotificationService(_NotificationStorage());
+      addTearDown(calendar.dispose);
+      addTearDown(googleAuth.dispose);
+      addTearDown(notifications.dispose);
+      await tester.pumpWidget(
+        AuthScope(
+          service: auth,
+          child: CalendarScope(
+            controller: calendar,
+            child: NotificationScope(
+              service: notifications,
+              child: const MaterialApp(home: SettingsPage()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('도현'), findsOneWidget);
+      expect(find.text('김도현'), findsOneWidget);
+      expect(find.text('컴퓨터공학과 · 3학년'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }

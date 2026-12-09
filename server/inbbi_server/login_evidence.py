@@ -1,27 +1,96 @@
-"""로그인 후 DOM의 제한된 식별자 후보를 비교하는 진단 전용 코드."""
+"""로그인 증거를 확인하고 본인 프로필의 표시 필드를 읽는다."""
 
-import re
 import asyncio
+import re
+from urllib.parse import parse_qs, urlsplit
 
 from .iclass_login import IClassLogin, LoginResult, LoginStatus
+from .learning_profile import LearningProfile
 
 
-async def collect_display_name(page):
-    """Read only the visible name from the signed-in user's own menu."""
+def _single_text(candidates):
+    values = {" ".join(value.split()) for value in candidates if isinstance(value, str)}
+    values.discard("")
+    if len(values) != 1:
+        return None
+    value = values.pop()
+    return value if len(value) <= 100 else None
+
+
+def _grade(value):
+    match = re.fullmatch(r"([1-9])\s*(?:학년)?", value or "")
+    return int(match[1]) if match else None
+
+
+async def collect_learning_profile(page):
     if not IClassLogin._trusted_origin(page.url):
         return None
-    names = await page.evaluate("""() => Array.from(document.querySelectorAll(
-        '.usermenu .usertext, [data-region="usermenu"] .usertext, .usermenu li.user_department'
-    )).filter(node => node.getClientRects().length &&
-        !node.closest('[hidden], [aria-hidden="true"]')).map(node => node.textContent)""")
-    if not IClassLogin._trusted_origin(page.url) or not isinstance(names, list):
+    menu = await page.evaluate("""() => {
+        const menus = '.usermenu, [data-region="usermenu"]';
+        const links = [...document.querySelectorAll(menus)]
+            .flatMap(menu => [...menu.querySelectorAll('a[href]')])
+            .map(link => new URL(link.href));
+        return {
+            names: [...document.querySelectorAll('.usermenu .usertext, [data-region="usermenu"] .usertext')]
+                .filter(node => node.getClientRects().length &&
+                    !node.closest('[hidden], [aria-hidden="true"]'))
+                .map(node => node.textContent),
+            profileIds: links.filter(url => url.origin === location.origin &&
+                url.pathname === '/user/profile.php').map(url => url.searchParams.get('id'))
+        };
+    }""")
+    if not IClassLogin._trusted_origin(page.url):
         return None
-    unique = {" ".join(name.split()) for name in names if isinstance(name, str)}
-    unique.discard("")
-    if len(unique) != 1:
-        return None
-    name = unique.pop()
-    return name if len(name) <= 100 else None
+    name = _single_text(menu["names"])
+    own_id = _single_text(menu["profileIds"])
+    fields = {}
+    if re.fullmatch(r"[1-9][0-9]{0,18}", own_id or ""):
+        try:
+            async with asyncio.timeout(2):
+                tab = await page.context.new_page()
+                try:
+                    await tab.goto(
+                        f"https://learn.inha.ac.kr/user/profile.php?id={own_id}",
+                        wait_until="domcontentloaded",
+                    )
+                    if _own_profile(tab.url, own_id):
+                        fields = await tab.evaluate("""() => {
+                            const main = document.querySelector('main, [role="main"], #region-main');
+                            if (!main) return {};
+                            const fields = {department: [], grade: []};
+                            for (const label of main.querySelectorAll('dt, th, .label')) {
+                                const pair = label.nextElementSibling;
+                                if (!pair?.matches('dd, td, .value') || !pair.getClientRects().length) continue;
+                                const key = label.textContent.trim().replace(/[:：]$/, '').trim();
+                                if (['소속', '학과', '소속 학과', '소속학과', '학부(과)', 'Department'].includes(key)) {
+                                    fields.department.push(pair.textContent);
+                                }
+                                if (['학년', 'Grade', 'Year of study'].includes(key)) {
+                                    fields.grade.push(pair.textContent);
+                                }
+                            }
+                            return fields;
+                        }""")
+                        if not _own_profile(tab.url, own_id):
+                            fields = {}
+                finally:
+                    await tab.close()
+        except Exception:
+            pass
+    department = _single_text(fields.get("department", []))
+    grades = {_grade(value) for value in fields.get("grade", [])}
+    grades.discard(None)
+    grade = grades.pop() if len(grades) == 1 else None
+    if name or department or grade:
+        return LearningProfile(name, department, grade)
+    return None
+
+
+def _own_profile(url, own_id):
+    if not IClassLogin._trusted_origin(url):
+        return False
+    parsed = urlsplit(url)
+    return parsed.path == "/user/profile.php" and parse_qs(parsed.query).get("id") == [own_id]
 
 
 # 다른 학생의 프로필 링크를 현재 사용자로 오인하지 않도록 전체 문서를

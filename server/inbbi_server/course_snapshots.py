@@ -10,6 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from .course_deadlines import project_deadlines
+from .learning_profile import LearningProfile
 
 if TYPE_CHECKING:
     from .iclass_assignments import Assignment, AssignmentBatch
@@ -56,7 +57,7 @@ class CourseSnapshotStore:
         self._assignments: OrderedDict[str, _Snapshot[Assignment]] = OrderedDict()
         self._learning: OrderedDict[str, _Snapshot[LearningItem]] = OrderedDict()
         self._course_notices: OrderedDict[str, _Snapshot[CourseNotice]] = OrderedDict()
-        self._profiles: OrderedDict[str, _Snapshot[str]] = OrderedDict()
+        self._profiles: OrderedDict[str, _Snapshot[LearningProfile]] = OrderedDict()
         self._lock = RLock()
 
     @staticmethod
@@ -80,6 +81,7 @@ class CourseSnapshotStore:
         learning: LearningBatch | None = None,
         course_notices: CourseNoticeBatch | None = None,
         display_name: str | None = None,
+        profile: LearningProfile | None = None,
         coursework_pending: bool = False,
     ):
         with self._lock:
@@ -95,8 +97,10 @@ class CourseSnapshotStore:
             self._record_scoped_items(self._course_notices, user_id, course_ids, course_notices, now,
                                       pending=coursework_pending)
             previous = self._get_valid(self._profiles, user_id, now)
+            if profile is None and display_name:
+                profile = LearningProfile(display_name=display_name)
             self._put(self._profiles, user_id,
-                      _record((display_name,) if display_name else None, previous, now))
+                      _record((profile,) if profile else None, previous, now))
             return recorded
 
     def complete_coursework(self, user_id, recorded, *, assignments, learning, course_notices=None):
@@ -194,6 +198,8 @@ class CourseSnapshotStore:
         return project_deadlines(assignments, learning)
 
     def get_profile(self, user_id: str):
-        profile = self._get(self._profiles, user_id, lambda name: name)
+        profile = self._get(self._profiles, user_id, lambda item: item)
+        item = next(iter(profile["items"]), LearningProfile())
         return {"status": profile["status"], "collectedAt": profile["collectedAt"],
-                "displayName": next(iter(profile["items"]), None)}
+                "displayName": item.display_name, "department": item.department,
+                "grade": item.grade}

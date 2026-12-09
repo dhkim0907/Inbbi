@@ -9,6 +9,7 @@ import 'calendar_event.dart';
 import 'calendar_design.dart';
 import 'calendar_event_writer.dart';
 import 'google_calendar_api.dart';
+import 'google_tasks_service.dart';
 
 class CalendarEventDialog extends StatefulWidget {
   const CalendarEventDialog({
@@ -16,6 +17,7 @@ class CalendarEventDialog extends StatefulWidget {
     required this.initialDate,
     required this.onSave,
     this.initialEvent,
+    this.onSaveGoogleTask,
     this.initialCategory = '일정',
   }) : assert(initialCategory == '일정' || initialCategory == '할일');
 
@@ -23,6 +25,7 @@ class CalendarEventDialog extends StatefulWidget {
   final CalendarEvent? initialEvent;
   final String initialCategory;
   final Future<void> Function(CalendarEventDraft) onSave;
+  final Future<void> Function(CalendarEventDraft)? onSaveGoogleTask;
 
   @override
   State<CalendarEventDialog> createState() => _CalendarEventDialogState();
@@ -46,6 +49,9 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
   bool _saving = false;
   String? _error;
   bool get _todo => _category == '할일';
+  bool get _googleTask =>
+      widget.initialEvent?.source == CalendarSource.googleTasks ||
+      (_todo && widget.onSaveGoogleTask != null);
 
   @override
   void initState() {
@@ -128,7 +134,8 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
 
   Future<void> _save() async {
     if (_saving || !_formKey.currentState!.validate()) return;
-    final selectedStart = _allDay
+    final allDay = _allDay || _googleTask;
+    final selectedStart = allDay
         ? _startDate
         : DateTime(
             _startDate.year,
@@ -144,14 +151,14 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
       _startTime.hour,
       _startTime.minute,
     );
-    final start = _todo && !_allDay
+    final start = _todo && !allDay
         ? deadline.subtract(const Duration(minutes: 1))
         : selectedStart;
     final end = _todo
-        ? (_allDay
+        ? (allDay
               ? DateTime(_startDate.year, _startDate.month, _startDate.day + 1)
               : deadline)
-        : _allDay
+        : allDay
         ? DateTime(_endDate.year, _endDate.month, _endDate.day + 1)
         : DateTime(
             _endDate.year,
@@ -168,7 +175,7 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
       title: _title.text,
       start: start,
       end: end,
-      allDay: _allDay,
+      allDay: allDay,
       category: _category,
       location: _location.text,
       memo: _memo.text,
@@ -179,13 +186,20 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
       _error = null;
     });
     try {
-      await widget.onSave(draft);
+      final save = _googleTask
+          ? widget.onSaveGoogleTask ?? widget.onSave
+          : widget.onSave;
+      await save(draft);
       if (mounted) Navigator.pop(context, draft);
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _saving = false;
         _error = switch (error) {
+          GoogleTasksException(failure: GoogleTasksFailure.authorization) =>
+            '설정에서 Google 캘린더를 연결하고 같은 계정으로 할일 권한을 허용해 주세요.',
+          GoogleTasksException(failure: GoogleTasksFailure.permission) =>
+            'Google 할일에 저장할 권한이 없어요. Google Tasks API 설정을 확인해 주세요.',
           GoogleCalendarAuthRequired() =>
             '설정에서 Google 캘린더를 연결하거나 일정 권한을 다시 허용해 주세요.',
           GoogleCalendarAccessDenied() =>
@@ -193,7 +207,10 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
           CalendarAuthRequired() => '로그인이 만료되었어요. 다시 로그인해 주세요.',
           CalendarUnavailable() => '일정 저장 서비스를 사용할 수 없어요. 연결 설정을 확인해 주세요.',
           CalendarEventNotFound() => '일정 저장 API를 찾을 수 없어요. 서버 설정을 확인해 주세요.',
-          _ => '일정을 저장하지 못했어요. 네트워크 연결을 확인하고 다시 시도해 주세요.',
+          _ =>
+            _googleTask
+                ? 'Google Tasks에서 저장 여부를 확인한 후 다시 시도해 주세요.'
+                : '일정을 저장하지 못했어요. 네트워크 연결을 확인하고 다시 시도해 주세요.',
         };
       });
     }
@@ -324,7 +341,12 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
       children: [
         for (final category
             in widget.initialEvent != null &&
-                    !const ['일정', '할일'].contains(widget.initialEvent!.category)
+                    (widget.initialEvent!.source ==
+                            CalendarSource.googleTasks ||
+                        !const [
+                          '일정',
+                          '할일',
+                        ].contains(widget.initialEvent!.category))
                 ? [widget.initialEvent!.category]
                 : ['일정', '할일'])
           Expanded(
@@ -417,31 +439,36 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
                               : null,
                         ),
                         const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                '하루 종일',
-                                style: TextStyle(
-                                  color: _labelColor,
-                                  fontSize: 16,
+                        if (!_googleTask)
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  '하루 종일',
+                                  style: TextStyle(
+                                    color: _labelColor,
+                                    fontSize: 16,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Checkbox(
-                              value: _allDay,
-                              activeColor: _blue,
-                              onChanged: _saving || widget.initialEvent != null
-                                  ? null
-                                  : (value) => setState(() {
-                                      _allDay = value!;
-                                      _error = null;
-                                    }),
-                            ),
-                          ],
-                        ),
+                              Checkbox(
+                                value: _allDay,
+                                activeColor: _blue,
+                                onChanged:
+                                    _saving || widget.initialEvent != null
+                                    ? null
+                                    : (value) => setState(() {
+                                        _allDay = value!;
+                                        _error = null;
+                                      }),
+                              ),
+                            ],
+                          ),
                         const SizedBox(height: 20),
-                        _dateTimeRow(true),
+                        if (_googleTask)
+                          _pickerField('마감 날짜', true, date: true)
+                        else
+                          _dateTimeRow(true),
                         const SizedBox(height: 18),
                         if (!_todo) ...[
                           _dateTimeRow(false),
@@ -465,27 +492,31 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
                           decoration: _inputDecoration('기억할 내용을 남겨주세요 (선택)'),
                         ),
                         const SizedBox(height: 18),
-                        _label('저장 대상'),
-                        Row(
-                          children: [
-                            Checkbox(
-                              key: const ValueKey('calendar-event-google-save'),
-                              value:
-                                  _saveTarget ==
-                                  CalendarSaveTarget.googleCalendar,
-                              activeColor: _blue,
-                              onChanged: _saving || widget.initialEvent != null
-                                  ? null
-                                  : (value) => setState(() {
-                                      _saveTarget = value!
-                                          ? CalendarSaveTarget.googleCalendar
-                                          : CalendarSaveTarget.appOnly;
-                                      _error = null;
-                                    }),
-                            ),
-                            const Expanded(child: Text('구글 캘린더에도 저장합니다.')),
-                          ],
-                        ),
+                        if (!_googleTask) _label('저장 대상'),
+                        if (!_googleTask)
+                          Row(
+                            children: [
+                              Checkbox(
+                                key: const ValueKey(
+                                  'calendar-event-google-save',
+                                ),
+                                value:
+                                    _saveTarget ==
+                                    CalendarSaveTarget.googleCalendar,
+                                activeColor: _blue,
+                                onChanged:
+                                    _saving || widget.initialEvent != null
+                                    ? null
+                                    : (value) => setState(() {
+                                        _saveTarget = value!
+                                            ? CalendarSaveTarget.googleCalendar
+                                            : CalendarSaveTarget.appOnly;
+                                        _error = null;
+                                      }),
+                              ),
+                              const Expanded(child: Text('구글 캘린더에도 저장합니다.')),
+                            ],
+                          ),
                         const SizedBox(height: 8),
                         // Text(
                         //   _saveTarget == CalendarSaveTarget.appOnly

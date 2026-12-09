@@ -68,21 +68,22 @@ class _MainTabShellState extends State<MainTabShell> {
     super.dispose();
   }
 
-  static const List<Widget> _pages = [
-    HomeDashboardPage(),
-    CalendarPage(),
-    NoticeFeedPage(),
-    CourseManagementPage(),
-    SettingsPage(),
-    NotificationPage(),
-  ];
-
   @override
   Widget build(BuildContext context) {
     final screenSize = AppBreakpoints.of(context);
     final content = NotificationNavigation(
       select: (index) => setState(() => _index = index),
-      child: IndexedStack(index: _index, children: _pages),
+      child: IndexedStack(
+        index: _index,
+        children: [
+          const HomeDashboardPage(),
+          const CalendarPage(),
+          const NoticeFeedPage(),
+          CourseManagementPage(active: _index == 3),
+          const SettingsPage(),
+          const NotificationPage(),
+        ],
+      ),
     );
     void select(int index) => setState(() => _index = index);
 

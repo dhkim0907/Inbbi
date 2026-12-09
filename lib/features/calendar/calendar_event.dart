@@ -1,4 +1,4 @@
-enum CalendarSource { appServer, google }
+enum CalendarSource { appServer, google, googleTasks, courseDeadline }
 
 class CalendarEvent {
   const CalendarEvent({

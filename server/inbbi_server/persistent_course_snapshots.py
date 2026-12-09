@@ -18,6 +18,7 @@ from .iclass_assignments import Assignment
 from .iclass_course_notices import CourseNotice
 from .iclass_courses import Course
 from .iclass_learning import LearningItem
+from .learning_profile import LearningProfile
 
 
 _COLLECTIONS = (
@@ -25,7 +26,7 @@ _COLLECTIONS = (
     ("_assignments", Assignment),
     ("_learning", LearningItem),
     ("_course_notices", CourseNotice),
-    ("_profiles", str),
+    ("_profiles", LearningProfile),
 )
 
 
@@ -72,8 +73,11 @@ class PersistentCourseSnapshotStore:
                 continue
             items = snapshot["items"]
             if items is not None:
-                snapshot["items"] = (
-                    tuple(items) if item_type is str else tuple(item_type(**item) for item in items)
+                snapshot["items"] = tuple(
+                    LearningProfile(display_name=item)
+                    if item_type is LearningProfile and isinstance(item, str)
+                    else item_type(**item)
+                    for item in items
                 )
             getattr(store, field)[user_id] = _Snapshot(**snapshot)
         return store

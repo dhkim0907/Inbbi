@@ -35,6 +35,30 @@ class HttpAppCalendarApi implements AppCalendarApi {
   final CalendarSession session;
   final http.Client _client;
 
+  Future<List<CalendarEvent>> fetchCourseDeadlines() async {
+    final base = baseUrl;
+    final token = session.token;
+    if (base == null || token == null) return [];
+    final response = await _client
+        .get(
+          base.resolve('api/v1/course-deadlines'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) {
+      throw StateError('Course deadlines HTTP ${response.statusCode}');
+    }
+    final body =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    if (!const {'ready', 'partial', 'stale'}.contains(body['status'])) {
+      throw const CalendarUnavailable();
+    }
+    return [
+      for (final item in body['items'] as List<dynamic>)
+        if (_parseCourseDeadline(item) case final event?) event,
+    ];
+  }
+
   @override
   Future<List<CalendarEvent>> fetchMonth(DateTime month) async {
     final base = baseUrl;
@@ -109,7 +133,9 @@ CalendarEvent parseAppCalendarEvent(Map<String, dynamic> value) {
   return CalendarEvent(
     id: 'server:$id',
     calendarId: value['calendarId'] as String?,
-    source: CalendarSource.appServer,
+    source: id.startsWith('iclass-')
+        ? CalendarSource.courseDeadline
+        : CalendarSource.appServer,
     title: title,
     category: value['category'] as String? ?? '기타',
     start: start,
@@ -123,3 +149,29 @@ CalendarEvent parseAppCalendarEvent(Map<String, dynamic> value) {
 
 bool _hasOffset(String value) =>
     value.endsWith('Z') || RegExp(r'[+-]\d{2}:\d{2}$').hasMatch(value);
+
+CalendarEvent? _parseCourseDeadline(dynamic item) {
+  if (item is! Map<String, dynamic>) return null;
+  final id = item['id'];
+  final title = item['title'];
+  final dueAt = item['dueAt'];
+  final kind = item['kind'];
+  if (id is! String ||
+      title is! String ||
+      dueAt is! String ||
+      !_hasOffset(dueAt) ||
+      !const {'assignment', 'lecture', 'quiz'}.contains(kind)) {
+    return null;
+  }
+  final due = DateTime.tryParse(dueAt);
+  if (due == null) return null;
+  return CalendarEvent(
+    id: 'iclass:$id',
+    source: CalendarSource.courseDeadline,
+    title: title,
+    category: kind == 'lecture' ? '강의' : '과제',
+    start: due,
+    end: due.add(const Duration(seconds: 1)),
+    allDay: false,
+  );
+}

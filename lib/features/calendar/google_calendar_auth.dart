@@ -6,7 +6,9 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 
 const calendarEventsScope = 'https://www.googleapis.com/auth/calendar.events';
+const _googleTasksScope = 'https://www.googleapis.com/auth/tasks';
 const _googleEmailScope = 'https://www.googleapis.com/auth/userinfo.email';
+const _googleIntegrationScopes = [calendarEventsScope, _googleTasksScope];
 
 class GoogleCalendarAccount {
   const GoogleCalendarAccount(this.id, this.email);
@@ -100,7 +102,7 @@ class GoogleSignInCalendarAuth implements GoogleCalendarAuth {
     if (!configured) return null;
     if (kIsWeb) {
       final authorization = await _google.authorizationClient.authorizeScopes([
-        calendarEventsScope,
+        ..._googleIntegrationScopes,
         _googleEmailScope,
       ]);
       final response = await http
@@ -124,7 +126,7 @@ class GoogleSignInCalendarAuth implements GoogleCalendarAuth {
     }
     if (!_google.supportsAuthenticate()) return null;
     final account = await _google.authenticate(
-      scopeHint: [calendarEventsScope],
+      scopeHint: _googleIntegrationScopes,
     );
     _account = account;
     return GoogleCalendarAccount(account.id, account.email);
@@ -144,6 +146,49 @@ class GoogleSignInCalendarAuth implements GoogleCalendarAuth {
             ? await client.authorizeScopes([calendarEventsScope])
             : null);
     return authorization?.accessToken;
+  }
+
+  Future<String?> authorizeTasks({bool interactive = true}) async {
+    final account = _account;
+    final webAccount = _webAccount;
+    if (kIsWeb ? webAccount == null : account == null) return null;
+    final client = kIsWeb
+        ? _google.authorizationClient
+        : account!.authorizationClient;
+    final scopes = [_googleTasksScope, if (kIsWeb) _googleEmailScope];
+    final GoogleSignInClientAuthorization? authorization;
+    try {
+      authorization =
+          await client.authorizationForScopes(scopes) ??
+          (interactive ? await client.authorizeScopes(scopes) : null);
+    } on GoogleSignInException {
+      return null;
+    }
+    if (authorization == null) return null;
+    if (!kIsWeb) {
+      return _account?.id == account?.id ? authorization.accessToken : null;
+    }
+    final response = await http
+        .get(
+          Uri.parse('https://www.googleapis.com/oauth2/v3/userinfo'),
+          headers: {'Authorization': 'Bearer ${authorization.accessToken}'},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await client.clearAuthorizationToken(
+        accessToken: authorization.accessToken,
+      );
+      return null;
+    }
+    if (response.statusCode != 200) return null;
+    final profile = jsonDecode(response.body) as Map<String, dynamic>;
+    if (profile['sub'] != webAccount?.id) {
+      await client.clearAuthorizationToken(
+        accessToken: authorization.accessToken,
+      );
+      return null;
+    }
+    return _webAccount?.id == webAccount?.id ? authorization.accessToken : null;
   }
 
   @override

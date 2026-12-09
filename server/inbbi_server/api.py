@@ -186,7 +186,7 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
                     recorded = await run_in_threadpool(
                         course_snapshots.record,
                         user_id, result.courses, assignments=result.assignments,
-                        learning=result.learning, display_name=result.display_name,
+                        learning=result.learning, display_name=result.display_name, profile=result.profile,
                         course_notices=result.course_notices,
                         coursework_pending=result.coursework_task is not None,
                     )
@@ -308,7 +308,8 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         except InvalidSession:
             return error("invalid_credentials", 401)
         if course_snapshots is None:
-            return {"status": "not_collected", "collectedAt": None, "displayName": None}
+            return {"status": "not_collected", "collectedAt": None, "displayName": None,
+                    "department": None, "grade": None}
         return await run_in_threadpool(course_snapshots.get_profile, user)
 
     @app.get("/api/v1/course-notices")

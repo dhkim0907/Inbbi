@@ -6,8 +6,10 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/base_view.dart';
 import '../../core/widgets/notification_bell_button.dart';
-import '../calendar/calendar_scope.dart';
 import '../auth/auth_scope.dart';
+import '../auth/auth_session_service.dart';
+import '../auth/learning_profile.dart';
+import '../calendar/calendar_scope.dart';
 import '../notification/push/push_scope.dart';
 import '../notification/realtime/realtime_scope.dart';
 import 'data_collection_settings_card.dart';
@@ -27,11 +29,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   static const String _subtitle = '포털·I-Class·캘린더 연동 상태와 알림을 관리해요.';
 
-  // TODO: 로그인 연동 후 실제 사용자 정보로 교체
-  static const String _userName = '염가영';
-  static const String _userInitials = '가영';
-  static const String _department = '소프트웨어융합공학과';
-  static const int _semester = 5;
+  AuthSessionService? _auth;
+  Future<LearningProfile?>? _profile;
 
   // TODO: 실제 동기화 상태로 교체
   static const String _syncLabel = '동기화됨';
@@ -192,14 +191,30 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final auth = AuthScope.maybeOf(context);
+    if (identical(auth, _auth)) return;
+    _auth = auth;
+    _profile = auth?.fetchProfile();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return BaseView(
-      mobileBuilder: (context) => _buildMobileBody(),
-      desktopBuilder: (context) => _buildDesktopBody(),
+    return FutureBuilder<LearningProfile?>(
+      future: _profile,
+      builder: (context, snapshot) {
+        final loading = snapshot.connectionState == ConnectionState.waiting;
+        final profile = loading ? null : snapshot.data;
+        return BaseView(
+          mobileBuilder: (context) => _buildMobileBody(profile, loading),
+          desktopBuilder: (context) => _buildDesktopBody(profile, loading),
+        );
+      },
     );
   }
 
-  Widget _buildMobileBody() {
+  Widget _buildMobileBody(LearningProfile? profile, bool loading) {
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
       child: Column(
@@ -222,13 +237,13 @@ class _SettingsPageState extends State<SettingsPage> {
             style: TextStyle(fontSize: 14, color: _metaColor),
           ),
           const SizedBox(height: 20),
-          ..._buildSettingsContent(),
+          ..._buildSettingsContent(profile, loading),
         ],
       ),
     );
   }
 
-  Widget _buildDesktopBody() {
+  Widget _buildDesktopBody(LearningProfile? profile, bool loading) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(40, 32, 40, 32),
       child: SingleChildScrollView(
@@ -271,9 +286,11 @@ class _SettingsPageState extends State<SettingsPage> {
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(color: _borderColor),
                       ),
-                      child: const Text(
-                        '$_userName · $_syncLabel',
-                        style: TextStyle(
+                      child: Text(
+                        profile?.displayName == null
+                            ? _syncLabel
+                            : '${profile!.displayName} · $_syncLabel',
+                        style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: AppColors.textPrimary,
@@ -289,7 +306,7 @@ class _SettingsPageState extends State<SettingsPage> {
               constraints: const BoxConstraints(maxWidth: 640),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: _buildSettingsContent(),
+                children: _buildSettingsContent(profile, loading),
               ),
             ),
           ],
@@ -298,7 +315,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  List<Widget> _buildSettingsContent() {
+  List<Widget> _buildSettingsContent(LearningProfile? profile, bool loading) {
+    final department = profile?.department ?? '소속 미확인';
+    final grade = profile?.grade;
     return [
       Container(
         width: double.infinity,
@@ -318,33 +337,42 @@ class _SettingsPageState extends State<SettingsPage> {
                 color: _brandColor,
                 shape: BoxShape.circle,
               ),
-              child: const Text(
-                _userInitials,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+              padding: const EdgeInsets.all(6),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  profile?.givenName ?? '—',
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
                 ),
               ),
             ),
             const SizedBox(width: 14),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  _userName,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textPrimary,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    profile?.displayName ?? (loading ? '프로필 조회 중' : '이름 미확인'),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textPrimary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '$_department · $_semester학기',
-                  style: const TextStyle(fontSize: 13, color: _metaColor),
-                ),
-              ],
+                  if (!loading) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '$department · ${grade == null ? '학년 미확인' : '${grade}학년'}',
+                      style: const TextStyle(fontSize: 13, color: _metaColor),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
         ),

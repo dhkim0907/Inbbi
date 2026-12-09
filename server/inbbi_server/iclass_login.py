@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
+
 from enum import Enum
 from typing import TYPE_CHECKING, Awaitable, Callable, Protocol
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 from .iclass_assignments import AssignmentBatch
 from .iclass_course_pages import trace
 from .iclass_courses import Course
+from .learning_profile import LearningProfile
 
 if TYPE_CHECKING:
     from .iclass_course_notices import CourseNoticeBatch
@@ -43,6 +45,7 @@ class LoginResult:
     display_name: str | None = None
     coursework_task: asyncio.Task[LoginResult] | None = None
     course_notices: CourseNoticeBatch | None = None
+    profile: LearningProfile | None = None
 
     def __post_init__(self):
         if self.status is LoginStatus.AUTHENTICATED:
@@ -52,7 +55,7 @@ class LoginResult:
             raise ValueError("Unverified identity must not be returned")
         if any(value is not None for value in (
             self.courses, self.assignments, self.learning, self.display_name, self.coursework_task,
-            self.course_notices,
+            self.course_notices, self.profile,
         )) and self.status not in (
             LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED
         ):
@@ -97,7 +100,7 @@ class IClassLogin:
         course_collector: CourseCollector | None = None,
         assignment_collector: AssignmentCollector | None = None,
         learning_collector: LearningCollector | None = None,
-        profile_collector: Callable[[Page], Awaitable[str | None]] | None = None,
+        profile_collector: Callable[[Page], Awaitable[LearningProfile | None]] | None = None,
         course_notice_collector: Callable[
             [Page, tuple[Course, ...], LearningBatch | None],
             Awaitable[CourseNoticeBatch | None],
@@ -266,18 +269,18 @@ class IClassLogin:
     async def _collect_dashboard(self, page, result):
         try:
             async with asyncio.timeout(2):
-                if self._profile_collector is not None:
-                    try:
-                        async with asyncio.timeout(0.15):
-                            name = await self._profile_collector(page)
-                        result = replace(result, display_name=name)
-                    except Exception:
-                        pass
                 if self._course_collector is not None:
                     courses = await self._course_collector(page)
                     result = replace(result, courses=courses)
         except Exception:
             pass
+        if self._profile_collector is not None:
+            try:
+                async with asyncio.timeout(3):
+                    profile = await self._profile_collector(page)
+                result = replace(result, profile=profile)
+            except Exception:
+                pass
         return result
 
     async def _collect_optional(self, page: Page, result: LoginResult) -> LoginResult:

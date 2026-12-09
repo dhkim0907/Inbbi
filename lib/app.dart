@@ -25,6 +25,7 @@ import 'features/calendar/calendar_controller.dart';
 import 'features/calendar/calendar_scope.dart';
 import 'features/calendar/google_calendar_api.dart';
 import 'features/calendar/google_calendar_auth.dart';
+import 'features/calendar/google_tasks_service.dart';
 import 'features/calendar/google_calendar_server_link.dart';
 import 'features/calendar/calendar_event_writer.dart';
 import 'features/calendar/calendar_sample_events.dart';
@@ -67,6 +68,7 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
   late final NotificationService _notifications;
   late final CalendarSession _calendarSession;
   late final GoogleSignInCalendarAuth _calendarAuth;
+  late final HttpGoogleTasksService _googleTasks;
   late final CalendarController _calendar;
   late final AuthSessionService _auth;
   @override
@@ -78,6 +80,10 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
     )..initialize();
     _calendarSession = CalendarSession();
     _calendarAuth = GoogleSignInCalendarAuth();
+    _googleTasks = HttpGoogleTasksService(
+      authorize: _calendarAuth.authorizeTasks,
+      authorizeSilently: () => _calendarAuth.authorizeTasks(interactive: false),
+    );
     const calendarApiUrl = String.fromEnvironment('CALENDAR_API_URL');
     final calendarBaseUrl = _appApiBaseUrl(calendarApiUrl);
     const firebaseApiUrl = String.fromEnvironment('FIREBASE_AUTH_API_URL');
@@ -104,7 +110,12 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
       const Duration(minutes: 1),
       (_) => unawaited(_refreshAppSession()),
     );
+    final appCalendarApi = HttpAppCalendarApi(
+      baseUrl: calendarBaseUrl,
+      session: _calendarSession,
+    );
     _calendar = CalendarController(
+      fetchCourseDeadlines: appCalendarApi.fetchCourseDeadlines,
       sampleEvents:
           kDebugMode &&
               const bool.fromEnvironment(
@@ -113,12 +124,10 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
               )
           ? (month) => calendarSampleEvents(month)
           : null,
-      appApi: HttpAppCalendarApi(
-        baseUrl: calendarBaseUrl,
-        session: _calendarSession,
-      ),
+      appApi: appCalendarApi,
       session: _calendarSession,
       googleAuth: _calendarAuth,
+      googleTasks: _googleTasks,
       googleApi: HttpGoogleCalendarApi(),
       appWriter: HttpAppCalendarEventWriter(baseUrl: calendarBaseUrl),
       appOnlyWriter: HttpAppCalendarEventWriter(
@@ -126,10 +135,16 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
         appOnly: true,
       ),
       googleWriter: HttpGoogleCalendarEventWriter(),
-      serverLink: HttpGoogleCalendarServerLink(
-        baseUrl: calendarBaseUrl,
-        session: _calendarSession,
-      ),
+      serverLink:
+          const bool.fromEnvironment(
+            'GOOGLE_CALENDAR_SERVER_LINK',
+            defaultValue: true,
+          )
+          ? HttpGoogleCalendarServerLink(
+              baseUrl: calendarBaseUrl,
+              session: _calendarSession,
+            )
+          : null,
     )..initialize();
     WidgetsBinding.instance.addObserver(this);
     _push = PushService(
@@ -186,6 +201,7 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
     _push.dispose();
     _notifications.dispose();
     _calendar.dispose();
+    _googleTasks.close();
     _calendarAuth.dispose();
     super.dispose();
   }

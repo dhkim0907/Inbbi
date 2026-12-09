@@ -1,6 +1,6 @@
 import unittest
 
-from server.inbbi_server.login_evidence import collect_identity_pair, confirm_login, summarize_pair
+from server.inbbi_server.login_evidence import collect_identity_pair, collect_learning_profile, confirm_login, summarize_pair
 from server.inbbi_server.iclass_login import LoginStatus
 
 
@@ -40,6 +40,46 @@ class EvidenceTest(unittest.TestCase):
 
 
 class CollectTest(unittest.IsolatedAsyncioTestCase):
+    async def test_profile_only_accepts_fields_from_selected_own_profile(self):
+        class ProfileTab:
+            closed = False
+
+            def __init__(self, redirected):
+                self.redirected = redirected
+
+            async def goto(self, url, **kwargs):
+                self.url = url.replace("id=123", "id=456") if self.redirected else url
+
+            async def evaluate(self, expression):
+                if self.redirected:
+                    raise AssertionError("must not read a different account")
+                return {"department": ["컴퓨터공학과"], "grade": ["3 학년"]}
+
+            async def close(self):
+                self.closed = True
+
+        class Dashboard:
+            url = "https://learn.inha.ac.kr/"
+
+            def __init__(self, tab):
+                self.tab = tab
+                self.context = self
+
+            async def new_page(self):
+                return self.tab
+
+            async def evaluate(self, expression):
+                return {"names": ["김도현"], "profileIds": ["123"]}
+
+        for redirected in (False, True):
+            with self.subTest(redirected=redirected):
+                tab = ProfileTab(redirected)
+                profile = await collect_learning_profile(Dashboard(tab))
+                self.assertEqual(profile.display_name, "김도현")
+                self.assertEqual(profile.department, None if redirected else "컴퓨터공학과")
+                self.assertEqual(profile.grade, None if redirected else 3)
+                self.assertTrue(tab.closed)
+
     async def test_login_confirmed_without_claiming_app_identity(self):
         class Page:
             url = "https://learn.inha.ac.kr/"
