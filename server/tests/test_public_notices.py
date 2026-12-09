@@ -22,6 +22,15 @@ class PublicNoticeTests(unittest.IsolatedAsyncioTestCase):
             "publishedOn": "2026-12-08",
         }])
 
+    def test_scholarship_skips_unrelated_shared_headlines(self):
+        html = """
+        <tr class="headline"><td><a href="/bbs/kr/8/10/artclView.do">채용 안내</a></td></tr>
+        <tr class="headline"><td><a href="/bbs/kr/8/11/artclView.do">국가장학 안내</a></td></tr>
+        <tr><td><a href="/bbs/kr/8/12/artclView.do">교육비 지원 안내</a></td></tr>
+        """
+        items = parse_notices(SOURCES["scholarship"], html)
+        self.assertEqual([item["title"] for item in items], ["국가장학 안내", "교육비 지원 안내"])
+
     async def test_cached_results_and_unverified_page(self):
         now = 0
         calls = []

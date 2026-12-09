@@ -1,5 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:inbbi/features/notice_feed/notice_feed_api.dart';
 import 'package:inbbi/core/theme/app_theme.dart';
 import 'package:inbbi/features/notice_feed/notice_feed_page.dart';
 import 'package:inbbi/features/notice_feed/notice_sources.dart';
@@ -15,6 +20,35 @@ class _Storage implements NotificationStorage {
   @override
   Future<void> save(String value) async {}
 }
+
+NoticeFeedApi _noticeApi() => NoticeFeedApi(
+  Uri.parse('https://inbbi.test/'),
+  client: MockClient((request) async {
+    expect(request.url.path, '/api/v1/notices/public');
+    final source = request.url.queryParameters['source'];
+    final titles = switch (source) {
+      'school' => ['공식 학사일정 안내'],
+      'scholarship' => ['공식 장학금 신청 안내'],
+      'learning_center' => ['교수학습개발센터 공지'],
+      _ => <String>[],
+    };
+    return http.Response(
+      jsonEncode({
+        'status': 'ready',
+        'items': [
+          for (final title in titles)
+            {
+              'title': title,
+              'url': 'https://www.inha.ac.kr/$source',
+              'publishedOn': '2026-12-09',
+            },
+        ],
+      }),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+  }),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,7 +74,7 @@ void main() {
             theme: AppTheme.light,
             home: RepaintBoundary(
               key: boundary,
-              child: NoticeFeedPage(sources: sources),
+              child: NoticeFeedPage(sources: sources, api: _noticeApi()),
             ),
           ),
         ),
@@ -52,8 +86,8 @@ void main() {
       }
       await tester.tap(find.byKey(const ValueKey('notice-filter:school')));
       await tester.pumpAndSettle();
-      expect(find.text('학습지원센터 비교과 프로그램 모집'), findsOneWidget);
-      expect(find.text('2026-1 소프트웨어융합공학과 장학금 신청 안내'), findsNothing);
+      expect(find.text('교수학습개발센터 공지'), findsOneWidget);
+      expect(find.text('공식 장학금 신청 안내'), findsNothing);
       await tester.enterText(
         find.byKey(const ValueKey('notice-search')),
         '찾을 수 없는 공지' * 20,
@@ -65,12 +99,12 @@ void main() {
         '학사일정',
       );
       await tester.pump();
-      expect(find.text('인하대학교 학사일정 변경 안내'), findsOneWidget);
+      expect(find.text('공식 학사일정 안내'), findsOneWidget);
       await tester.enterText(find.byKey(const ValueKey('notice-search')), '');
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('notice-filter:all')));
       await tester.pumpAndSettle();
-      expect(find.text('2026-1 소프트웨어융합공학과 장학금 신청 안내'), findsOneWidget);
+      expect(find.text('공식 장학금 신청 안내'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -95,7 +129,7 @@ void main() {
             child: MaterialApp(
               debugShowCheckedModeBanner: false,
               theme: AppTheme.light,
-              home: NoticeFeedPage(sources: sources),
+              home: NoticeFeedPage(sources: sources, api: _noticeApi()),
             ),
           ),
         ),
@@ -148,7 +182,8 @@ void main() {
       expect(sources.sources.last.name, '테스트 게시판');
       expect(sources.sources.last.dateSelector, isEmpty);
       expect(storage.value, isNotNull);
-      expect(find.text('테스트 게시판 · 신입 회원 모집 안내'), findsOneWidget);
+      expect(find.text('테스트 게시판 · 신입 회원 모집 안내'), findsNothing);
+      expect(find.text('이 수집처의 공지를 자동으로 불러올 수 없어요.'), findsOneWidget);
       await tester.tap(find.byTooltip('수집처 설정'));
       await tester.pumpAndSettle();
       expect(find.text('공지 페이지 설정'), findsOneWidget);

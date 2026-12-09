@@ -61,6 +61,7 @@ class _NoticeParser(HTMLParser):
         self.origin = urlsplit(source.url)
         self.result = {}
         self.row = None
+        self.shared_headline = False
         self.anchor = None
         self.title = []
 
@@ -71,6 +72,10 @@ class _NoticeParser(HTMLParser):
         title = _normalized(self.title)
         self.anchor = None
         self.title = []
+        if self.shared_headline and not (
+            self.source.key == "scholarship" and "장학" in title
+        ):
+            return
         if not title or entry_id in self.result or len(self.result) >= 40:
             return
         item = {"id": f"{self.source.key}:{entry_id}", "title": title[:300],
@@ -87,11 +92,16 @@ class _NoticeParser(HTMLParser):
             for item in items:
                 item["publishedOn"] = published_on
             self.row = None
+            self.shared_headline = False
 
     def handle_starttag(self, tag, attrs):
         if tag in {"tr", "article"} or (tag == "li" and self.row is None):
             self._finish_row()
             self.row = (tag, [], [])
+            self.shared_headline = (
+                self.source.key in {"scholarship", "academic"}
+                and "headline" in (dict(attrs).get("class") or "").split()
+            )
         if tag != "a":
             return
         self._finish_anchor()
