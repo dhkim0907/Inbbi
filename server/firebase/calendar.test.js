@@ -32,6 +32,7 @@ function fixture() {
   return {
     writes,
     create: (body) => handler({ method: "POST", path: APP_EVENTS_PATH, body }, UID),
+    deleteSynced: () => handler({ method: "DELETE", path: `${APP_EVENTS_PATH}/iclass-example` }, UID),
   };
 }
 
@@ -50,6 +51,12 @@ test("an offset event retains microseconds when normalized to UTC", async () => 
   assert.equal(writes[0].startUtc, body.start);
   assert.equal(writes[0].endUtc, body.end);
   assert.equal(Object.hasOwn(body, "startUtc"), false);
+});
+
+test("synced deadlines cannot be deleted through the manual event route", async () => {
+  const { deleteSynced, writes } = fixture();
+  await assert.rejects(deleteSynced(), { status: 403, code: "forbidden" });
+  assert.equal(writes.length, 0);
 });
 
 test("exclusive all-day dates remain unchanged across a Seoul month boundary", async () => {

@@ -61,20 +61,66 @@ dc() { docker compose --env-file .secrets/production/compose.env -f server/deplo
 dc config --quiet
 dc build api
 dc up -d --wait db
+dc --profile maintenance run --rm migrate preflight --config /run/secrets/server_config
 dc --profile maintenance run --rm migrate upgrade --config /run/secrets/server_config
 dc --profile maintenance run --rm migrate check --config /run/secrets/server_config
-# 위 두 명령이 모두 성공한 후 진행
+# 사전 점검, 적용, 검사가 모두 성공한 후 진행
 dc up -d --wait api proxy
 curl --fail --silent --show-error "https://$(sed -n 's/^INBBI_DOMAIN=//p' .secrets/production/compose.env)/healthz"
 ```
 
-root Docker 사용 환경은 각 docker 명령을 해당 관리자 권한으로 실행한다. API 시작은 운영에서 스키마를 자동 생성/변경하지 않는다. 신규 DB는 upgrade 후 시작해야 한다. 기존 create_all DB를 연결할 때는 백업 후 별도 검증 환경에서 `upgrade --adopt-existing`를 명시한다. 알 수 없는 구조의 DB를 강제로 stamp하지 않는다. cleanup은 다음과 같이 실행하며 만료 family만 정리한다.
+root Docker 사용 환경은 각 docker 명령을 해당 관리자 권한으로 실행한다. 운영 API는 시작 시 스키마를 검사한다. 신규 DB와 세션 스키마 `0001`에서 가져오는 DB는 `upgrade` 후 시작한다. `0002`는 기존 세션을 보존하고 I-Class 수집 결과 테이블을 추가한다. 버전 기록 없는 기존 DB를 연결할 때는 백업 후 별도 검증 환경에서 `upgrade --adopt-existing`를 명시한다. cleanup은 다음과 같이 만료 세션과 수집 결과를 정리한다.
 
 ```bash
 dc --profile maintenance run --rm migrate cleanup --config /run/secrets/server_config
 ```
 
 Caddy는 실제 도메인이 VM을 가리키고 80/443 접근이 가능해야 인증서를 발급할 수 있다. [Caddy 자동 HTTPS 조건](https://caddyserver.com/docs/automatic-https)을 확인한다. Caddy/API 접근 로그는 활성화하지 않았다. `docker inspect`·전체 환경/설정·브라우저 DEBUG/PWDEBUG를 무차별 출력하지 않는다. 운영 볼륨 삭제 명령을 재시작 절차에 사용하지 않는다.
+
+## 기존 DB를 0002로 올리기
+
+`preflight`는 현재 버전과 스키마 구조를 확인하는 읽기 전용 명령이다. 정상 분류 시 `target=0002`와 아래 상태를 출력하고, 알 수 없는 버전이나 스키마 불일치는 종료 코드 1로 보고한다. 백업 복원과 마이그레이션에 필요한 쓰기 권한은 동일 PostgreSQL 버전의 격리 환경에서 별도로 확인한다. 아래 명령은 첫 부팅 절차의 `dc` 함수를 사용한다.
+
+| 사전 점검 결과 | 다음 단계 |
+| --- | --- |
+| `empty` | `upgrade`로 초기 스키마를 생성한다. 기존 데이터가 있어야 할 대상에서 빈 DB가 나오면 설정 경로와 DB 이름부터 확인한다. |
+| `legacy_adoption_required` | 구조가 일치하는 무버전 세션 DB다. 백업을 복구 DB에 복원해 기존 세션 확인 후 `upgrade --adopt-existing`을 리허설한다. |
+| `upgrade_required` | 구조가 일치하는 `0001` DB다. 복구 DB에서 일반 `upgrade`를 리허설한다. |
+| `current` | 구조가 일치하는 `0002` DB다. `check`로 최종 상태를 확인한다. |
+| 점검 실패 | 적용을 중단하고 연결, 버전, 테이블과 인덱스 구조를 확인한다. |
+
+1. 격리 환경에서 신뢰하는 백업을 새 `inbbi_recovery_...` DB에 복원한다. 복구 DB 이름만 지정한 별도 0600 설정 파일을 준비하고, 같은 애플리케이션 이미지에서 읽기 전용 점검, 업그레이드, 검사 순서로 실행한다. 사용할 경우 `--adopt-existing`은 무버전 구조가 일치하는 리허설에 한해 명시한다.
+
+   ```bash
+   dc build api
+   # recovery 설정은 실제 복구 DB를 가리키는 별도 값이어야 한다.
+   recovery_config="$PWD/config/recovery.local.json"
+   recovery() {
+     test -f "$recovery_config" || return 1
+     dc --profile maintenance run --rm \
+       --volume "$recovery_config:/run/secrets/recovery_config:ro" \
+       migrate "$@" --config /run/secrets/recovery_config
+   }
+   recovery preflight
+   recovery upgrade
+   recovery check
+   ```
+
+2. 격리 검증에서 기존 세션 유지, 서버 재시작 후 수집 결과 조회, 사용자별 데이터 범위, 만료 정리를 확인하고 적용 대상 버전과 백업 파일명을 기록한다. 운영 적용 창에는 API와 DB에 쓰는 유지보수 작업을 먼저 중지한다. 쓰기가 중지된 상태를 기준으로 최종 백업을 확보하고, 사전 점검과 백업에 문제가 없을 때만 마이그레이션을 시작한다.
+
+   ```bash
+   dc stop api
+   dc --profile maintenance run --rm migrate preflight --config /run/secrets/server_config
+   bash server/deploy/backup.sh
+   dc --profile maintenance run --rm migrate upgrade --config /run/secrets/server_config
+   dc --profile maintenance run --rm migrate check --config /run/secrets/server_config
+   dc up -d --wait api proxy
+   curl --fail --silent --show-error "https://$(sed -n 's/^INBBI_DOMAIN=//p' .secrets/production/compose.env)/healthz"
+   ```
+
+   각 명령의 종료 상태를 확인하고 성공했을 때 다음 명령을 실행한다. 위 운영 예시는 `0001`에서 올리는 경우다. 무버전으로 확인된 DB는 별도로 성공한 채택 리허설에 따라 `upgrade --adopt-existing`을 명시한다. 기존 앱 인증에 사용하는 identityKey는 적용 전후 동일하게 유지한다.
+
+3. `upgrade`, `check` 또는 API 기동이 실패하면 API 쓰기를 중지한 상태에서 사전 점검을 다시 실행한다. 이전 API는 `0002` 스키마를 검사할 때 실패할 수 있으므로 이미지 교체만으로 복구했다고 판단하지 않는다. 최종 백업을 새 복구 DB에 복원하고, 이전 API 버전으로 스키마와 데이터 조회를 확인한 후 연결 전환 여부를 결정한다. 이 절차에서 기존 DB를 덮어쓰거나 버전을 낮추지 않는다. API 재개 이후 복구하면 백업 이후 쓰기가 복원본에서 빠질 수 있으므로 먼저 쓰기 범위를 확인한다.
 
 ## PostgreSQL 통합 테스트: 운영과 분리
 
@@ -102,7 +148,7 @@ bash server/deploy/restore.sh .secrets/backups/실제백업파일.dump
 
 복구는 새 `inbbi_recovery_...` DB만 생성하고 기존 이름이면 실패한다. 운영 DB `inbbi`를 덮어쓰거나 연결을 자동 전환하지 않는다. `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --role=inbbi_app`를 사용하고 실패한 recovery DB는 진단용으로 보존한다. 신뢰하는 자기 백업만 복구한다. [pg_restore 문서](https://www.postgresql.org/docs/17/app-pgrestore.html)는 백업 복구 시 소스가 정의한 코드를 실행할 수 있음을 설명한다.
 
-복구 후 별도 0600 recovery 설정을 만들어 DB 이름만 새 recovery DB로 지정하고 `database check`를 실행한다. API/사용자 데이터 일관성·세션 만료·재생 거절을 격리 환경에서 확인하고 결과를 기록한다. 운영 연결 전환이나 복구 DB 삭제는 담당자가 검토하는 별도 작업이다.
+복구 후 별도 0600 recovery 설정을 만들어 DB 이름만 새 recovery DB로 지정하고 `database preflight`를 실행한다. 이후 복구본과 일치하는 애플리케이션 버전을 사용하거나 위 리허설 절차에 따라 업그레이드한다. API/사용자 데이터 일관성·세션 만료·재생 거절을 격리 환경에서 확인하고 결과를 기록한다. 운영 연결 전환이나 복구 DB 삭제는 담당자가 검토하는 별도 작업이다.
 
 DB dump는 identityKey를 포함하지 않는다. **identityKey와 운영 설정을 별도 안전하게 보관**해야 사용자 매핑을 유지할 수 있다. DB+키 복원은 아직 만료되지 않은 세션도 복원할 수 있으므로 사고 복구 시 전체 세션 폐기 정책을 함께 검토한다. 로컬 백업은 같은 디스크 장애를 보호하지 못한다. 외부 저장소 업로드·외부 백업 서비스 연결은 사용자 승인 후 별도 진행한다.
 

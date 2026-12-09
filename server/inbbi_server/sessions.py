@@ -82,6 +82,11 @@ class SessionStore:
                 connection.rollback()
                 raise
 
+    def course_snapshot_store(self):
+        from .persistent_course_snapshots import PersistentCourseSnapshotStore
+
+        return PersistentCourseSnapshotStore(self._engine, lock=self._lock)
+
     @staticmethod
     def _digest(token: str) -> str:
         if not isinstance(token, str) or not token or len(token) > 512:

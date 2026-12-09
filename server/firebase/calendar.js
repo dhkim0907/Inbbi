@@ -209,6 +209,9 @@ function createCalendar(firestore) {
       throw new IdentityError(404, "not_found");
     }
     const id = eventId(request.path);
+    if (id.startsWith("iclass-")) {
+      throw new IdentityError(403, "forbidden");
+    }
     const doc = events.doc(id);
     const draft = request.method === "PATCH" ? draftBody(request, false) : null;
     return db.runTransaction(async (transaction) => {
@@ -227,4 +230,4 @@ function createCalendar(firestore) {
   };
 }
 
-module.exports = { createCalendar };
+module.exports = { createCalendar, normalizeEvent };

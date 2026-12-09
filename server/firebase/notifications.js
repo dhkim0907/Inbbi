@@ -84,6 +84,24 @@ function notification(value) {
   };
 }
 
+async function enqueueNotification(transaction, user, value) {
+  const event = notification(value);
+  const document = user.collection("notifications").doc(keyFor(event.eventId));
+  const feed = user.collection("notificationState").doc("feed");
+  const existing = await transaction.get(document);
+  if (existing.exists && existing.data().event.version >= event.version) {
+    return false;
+  }
+  const state = await transaction.get(feed);
+  const sequence = (state.data()?.sequence ?? 0) + 1;
+  if (!Number.isSafeInteger(sequence)) {
+    throw new IdentityError(503, "service_unavailable");
+  }
+  transaction.set(feed, { sequence });
+  transaction.set(document, { sequence, event });
+  return true;
+}
+
 function createNotifications(firestore) {
   const userDocument = (db, uid) => db.collection("users").doc(uid);
 
@@ -91,25 +109,9 @@ function createNotifications(firestore) {
     if (typeof uid !== "string" || !/^[a-f0-9]{64}$/.test(uid)) {
       throw invalid();
     }
-    const event = notification(value);
     const db = firestore();
     const user = userDocument(db, uid);
-    const document = user.collection("notifications").doc(keyFor(event.eventId));
-    const feed = user.collection("notificationState").doc("feed");
-    return db.runTransaction(async (transaction) => {
-      const existing = await transaction.get(document);
-      if (existing.exists && existing.get("event").version >= event.version) {
-        return false;
-      }
-      const state = await transaction.get(feed);
-      const sequence = (state.get("sequence") ?? 0) + 1;
-      if (!Number.isSafeInteger(sequence)) {
-        throw new IdentityError(503, "service_unavailable");
-      }
-      transaction.set(feed, { sequence });
-      transaction.set(document, { sequence, event });
-      return true;
-    });
+    return db.runTransaction((transaction) => enqueueNotification(transaction, user, value));
   }
 
   async function list(user, query) {
@@ -190,4 +192,4 @@ function createNotifications(firestore) {
   return { handle, enqueue };
 }
 
-module.exports = { createNotifications };
+module.exports = { createNotifications, enqueueNotification };

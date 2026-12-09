@@ -99,6 +99,7 @@ class DeferredCourseworkApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.json()["status"], "not_collected")
                 release.set()
                 await asyncio.gather(*jobs)
+                await asyncio.gather(*app.state.coursework_publications)
                 for endpoint in ("assignments", "learning-items"):
                     result = await client.get(f"/api/v1/{endpoint}", headers=headers)
                     self.assertEqual(result.json()["status"], "ready")
@@ -172,6 +173,20 @@ class AssignmentApiTests(unittest.TestCase):
 
     def _get(self, access_token, path="/api/v1/assignments"):
         return self.client.get(path, headers={"Authorization": f"Bearer {access_token}"})
+
+    def test_course_deadlines_are_scoped_and_follow_session_revocation(self):
+        path = "/api/v1/course-deadlines"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        first = self._login("test-a").json()
+        second = self._login("test-b").json()
+        deadline = self._get(first["accessToken"], path)
+        self.assertEqual(deadline.status_code, 200)
+        self.assertEqual(deadline.headers["cache-control"], "no-store")
+        self.assertEqual(deadline.json()["status"], "partial")
+        self.assertEqual({item["kind"] for item in deadline.json()["items"]}, {"assignment", "quiz"})
+        self.assertEqual(self._get(second["accessToken"], path).json()["items"], [])
+        self.client.post("/api/v1/auth/logout", json={"refreshToken": first["refreshToken"]})
+        self.assertEqual(self._get(first["accessToken"], path).status_code, 401)
 
     def test_app_bearer_is_required_and_revocation_is_respected(self):
         self.assertEqual(self.client.get("/api/v1/assignments").status_code, 401)

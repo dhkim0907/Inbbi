@@ -1,5 +1,6 @@
 """Flutter 인증 계약과 학교 로그인 어댑터 사이의 HTTP 경계."""
 
+import asyncio
 import hashlib
 import json
 import time
@@ -98,6 +99,7 @@ class LoginLimiter:
 def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
                course_snapshots: CourseSnapshotStore | None = None):
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    publications = app.state.coursework_publications = set()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
@@ -181,28 +183,38 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
             if course_snapshots is not None:
                 try:
                     user_id = await run_in_threadpool(store.authenticate, pair.access_token)
-                    recorded = course_snapshots.record(
+                    recorded = await run_in_threadpool(
+                        course_snapshots.record,
                         user_id, result.courses, assignments=result.assignments,
                         learning=result.learning, display_name=result.display_name,
                         course_notices=result.course_notices,
                         coursework_pending=result.coursework_task is not None,
                     )
                     if result.coursework_task is not None:
-                        def publish_coursework(task):
+                        async def publish_coursework(task):
                             collected = None
                             try:
                                 if not task.cancelled():
                                     collected = task.result()
                             except Exception:
                                 pass
-                            course_snapshots.complete_coursework(
-                                user_id, recorded,
-                                assignments=collected.assignments if collected else None,
-                                learning=collected.learning if collected else None,
-                                course_notices=collected.course_notices if collected else None,
-                            )
+                            try:
+                                await run_in_threadpool(
+                                    course_snapshots.complete_coursework, user_id, recorded,
+                                    assignments=collected.assignments if collected else None,
+                                    learning=collected.learning if collected else None,
+                                    course_notices=collected.course_notices if collected else None,
+                                )
+                            except Exception:
+                                # 학습 결과의 쓰기 실패가 앱 세션을 무효화하지 않는다.
+                                pass
 
-                        result.coursework_task.add_done_callback(publish_coursework)
+                        def schedule_publication(task):
+                            publication = asyncio.create_task(publish_coursework(task))
+                            publications.add(publication)
+                            publication.add_done_callback(publications.discard)
+
+                        result.coursework_task.add_done_callback(schedule_publication)
                 except Exception:
                     # 수강 목록이 제공되지 않아도 이미 발급한 앱 세션을 반환한다.
                     pass
@@ -271,7 +283,7 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
             return error("invalid_credentials", 401)
         if getter is None:
             return {"status": "not_collected", "collectedAt": None, "items": []}
-        return getter(user)
+        return await run_in_threadpool(getter, user)
 
     @app.get("/api/v1/courses")
     async def courses(request: Request):
@@ -297,12 +309,18 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
             return error("invalid_credentials", 401)
         if course_snapshots is None:
             return {"status": "not_collected", "collectedAt": None, "displayName": None}
-        return course_snapshots.get_profile(user)
+        return await run_in_threadpool(course_snapshots.get_profile, user)
 
     @app.get("/api/v1/course-notices")
     async def course_notices(request: Request):
         return await collection_response(
             request, course_snapshots.get_course_notices if course_snapshots else None,
+        )
+
+    @app.get("/api/v1/course-deadlines")
+    async def course_deadlines(request: Request):
+        return await collection_response(
+            request, course_snapshots.get_course_deadlines if course_snapshots else None,
         )
 
     return app

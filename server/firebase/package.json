@@ -6,8 +6,8 @@
     "node": "22"
   },
   "scripts": {
-    "test": "node --test health.test.js calendar.test.js",
-    "test:emulator": "node --test --test-concurrency=1 emulator.test.js identity.emulator.test.js domains.emulator.test.js"
+    "test": "node --test health.test.js calendar.test.js course-deadlines.test.js deadline-sync.test.js deadline-delivery.test.js",
+    "test:emulator": "node --test --test-concurrency=1 emulator.test.js identity.emulator.test.js domains.emulator.test.js deadline-delivery.emulator.test.js"
   },
   "dependencies": {
     "firebase-admin": "13.4.0",

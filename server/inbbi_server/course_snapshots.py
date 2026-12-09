@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from threading import Lock
+from threading import RLock
 from time import monotonic
 from typing import TYPE_CHECKING, Generic, TypeVar
+
+from .course_deadlines import project_deadlines
 
 if TYPE_CHECKING:
     from .iclass_assignments import Assignment, AssignmentBatch
@@ -55,7 +57,7 @@ class CourseSnapshotStore:
         self._learning: OrderedDict[str, _Snapshot[LearningItem]] = OrderedDict()
         self._course_notices: OrderedDict[str, _Snapshot[CourseNotice]] = OrderedDict()
         self._profiles: OrderedDict[str, _Snapshot[str]] = OrderedDict()
-        self._lock = Lock()
+        self._lock = RLock()
 
     @staticmethod
     def _get_valid(entries, user_id, now):
@@ -184,6 +186,12 @@ class CourseSnapshotStore:
             "id": item.notice_id, "courseId": item.course_id, "title": item.title,
             "url": item.url, "publishedOn": item.published_on,
         })
+
+    def get_course_deadlines(self, user_id: str):
+        with self._lock:
+            assignments = self.get_assignments(user_id)
+            learning = self.get_learning_items(user_id)
+        return project_deadlines(assignments, learning)
 
     def get_profile(self, user_id: str):
         profile = self._get(self._profiles, user_id, lambda name: name)

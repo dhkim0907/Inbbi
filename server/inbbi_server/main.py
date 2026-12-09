@@ -1,5 +1,6 @@
 """실제 Playwright provider와 앱 인증 API의 실행 진입점."""
 
+import asyncio
 import argparse
 import ipaddress
 from contextlib import asynccontextmanager
@@ -87,7 +88,6 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
     if os.environ.get("DEBUG") or os.environ.get("PWDEBUG"):
         raise ValueError("DEBUG/PWDEBUG를 해제한 뒤 실행하세요.")
     from .api import ApiSettings, create_app
-    from .course_snapshots import CourseSnapshotStore
     from .iclass_assignments import collect_assignments
     from .iclass_course_notices import collect_course_notices
     from .iclass_courses import collect_courses
@@ -136,6 +136,8 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
                     provider.service = None
                     await browser.close()
         finally:
+            if app.state.coursework_publications:
+                await asyncio.gather(*app.state.coursework_publications, return_exceptions=True)
             store.close()
 
     settings = ApiSettings(
@@ -148,7 +150,7 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
 
         settings = replace(settings, allowed_methods=FIREBASE_ALLOWED_METHODS)
     app = create_app(
-        provider, store, settings, lifespan=lifespan, course_snapshots=CourseSnapshotStore(),
+        provider, store, settings, lifespan=lifespan, course_snapshots=store.course_snapshot_store(),
     )
     add_public_notice_routes(app)
     add_academic_calendar_routes(app)

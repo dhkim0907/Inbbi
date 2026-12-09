@@ -11,8 +11,14 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from server.inbbi_server.database import SchemaError, check_schema, session_metadata, upgrade_schema
+from server.inbbi_server.database import (
+    SchemaError, check_schema, session_metadata, snapshot_metadata, upgrade_schema,
+)
+from server.inbbi_server.iclass_assignments import Assignment, AssignmentBatch
+from server.inbbi_server.iclass_courses import Course
+from server.inbbi_server.iclass_learning import LearningBatch
 from server.inbbi_server.main import load_config
+from server.inbbi_server.persistent_course_snapshots import PersistentCourseSnapshotStore
 from server.inbbi_server.sessions import InvalidSession, SessionStore
 from server.tests import test_sessions as session_suite
 
@@ -69,7 +75,8 @@ class PostgresSessionsTests(session_suite.SessionTests):
             upgrade_schema(connection)
             check_schema(connection)
             self.assertEqual(set(inspect(connection).get_table_names()),
-                             {"auth_session_families", "auth_session_tokens", "alembic_version"})
+                             {"auth_session_families", "auth_session_tokens",
+                              "alembic_version", "iclass_course_snapshots"})
         restarted = SessionStore(self.url, self.key, manage_schema=False,
                                  clock=lambda: self.now)
         self.addCleanup(restarted.close)
@@ -89,7 +96,8 @@ class PostgresSessionsTests(session_suite.SessionTests):
         engine = create_engine(self.url, hide_parameters=True)
         self.addCleanup(engine.dispose)
         with engine.begin() as connection:
-            # 자기 UUID schema의 버전 메타데이터만 제거해 기존 무버전 DB를 재현한다.
+            # 자기 격리 schema를 수집 결과 테이블 도입 이전의 무버전 상태로 만든다.
+            snapshot_metadata().drop_all(connection)
             connection.exec_driver_sql("DROP TABLE alembic_version")
         with self.assertRaises(SchemaError), engine.begin() as connection:
             upgrade_schema(connection)
@@ -99,6 +107,48 @@ class PostgresSessionsTests(session_suite.SessionTests):
                                  clock=lambda: self.now)
         self.addCleanup(restarted.close)
         self.assertEqual(restarted.authenticate(pair.access_token), user_key)
+
+    def test_snapshot_upgrade_restart_and_expiration(self):
+        pair = self.store.issue("synthetic-snapshot-pg-account")
+        user_key = self.store.authenticate(pair.access_token)
+        engine = create_engine(self.url, hide_parameters=True)
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection:
+            snapshot_metadata().drop_all(connection)
+            connection.exec_driver_sql("UPDATE alembic_version SET version_num = '0001'")
+        with self.assertRaises(SchemaError):
+            SessionStore(self.url, self.key, manage_schema=False)
+        with engine.begin() as connection:
+            upgrade_schema(connection)
+        snapshots = PersistentCourseSnapshotStore(engine, clock=lambda: self.now)
+        generation = snapshots.record(
+            user_key, (Course("1", "테스트 강좌", "https://learn.inha.ac.kr/course/view.php?id=1"),),
+            coursework_pending=True,
+        )
+        snapshots.complete_coursework(
+            user_key, generation, assignments=AssignmentBatch((
+                Assignment("7", "1", "테스트 과제", "https://learn.inha.ac.kr/mod/assign/view.php?id=7",
+                           "2026-12-10T00:00:00Z"),
+            )), learning=LearningBatch(()),
+        )
+        engine.dispose()
+        self.store.close()
+        restarted = SessionStore(self.url, self.key, manage_schema=False, clock=lambda: self.now)
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.authenticate(pair.access_token), user_key)
+        restarted_engine = create_engine(self.url, hide_parameters=True)
+        self.addCleanup(restarted_engine.dispose)
+        reopened = PersistentCourseSnapshotStore(restarted_engine, clock=lambda: self.now)
+        deadlines = reopened.get_course_deadlines(user_key)
+        self.assertEqual(deadlines["status"], "ready")
+        self.assertEqual([item["id"] for item in deadlines["items"]], ["assignment:1:7"])
+        self.assertEqual(reopened.get_course_deadlines("another-test-user")["status"], "not_collected")
+        self.now += 900
+        self.assertEqual(reopened.get_course_deadlines(user_key)["status"], "stale")
+        self.now += 86_400 - 900
+        self.assertEqual(reopened.get_course_deadlines(user_key)["status"], "not_collected")
+        self.assertEqual(reopened.cleanup_expired(), 1)
+        self.assertEqual(reopened.cleanup_expired(), 0)
 
 
 if __name__ == "__main__":

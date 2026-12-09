@@ -15,6 +15,7 @@ TOKEN_PATH = "/api/v1/auth/firebase/token"
 ROUTES = (
     (TOKEN_PATH, ("POST",)),
     ("/api/v1/calendar/events", ("GET",)),
+    ("/api/v1/calendar/sync-course-deadlines", ("POST",)),
     ("/api/v1/calendar/app-events", ("POST",)),
     ("/api/v1/calendar/app-events/{event_id}", ("PATCH", "DELETE")),
     ("/api/v1/notifications", ("GET",)),

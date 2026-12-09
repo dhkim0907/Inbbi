@@ -2,17 +2,20 @@
 
 import argparse
 from pathlib import Path
+import sqlite3
 
 from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import (
-    Boolean, Column, Float, ForeignKey, MetaData, String, Table,
+    Boolean, Column, Float, ForeignKey, MetaData, String, Table, Text,
     create_engine, inspect,
 )
+from sqlalchemy.engine import make_url
 
 
-HEAD = "0001"
+SESSION_REVISION = "0001"
+HEAD = "0002"
 
 
 class SchemaError(RuntimeError):
@@ -36,9 +39,22 @@ def session_metadata():
     return metadata
 
 
-def _exact_structure(connection):
+def snapshot_metadata():
+    metadata = MetaData()
+    Table("iclass_course_snapshots", metadata,
+          Column("user_key", String(64), primary_key=True),
+          Column("generation", String(32), nullable=False),
+          Column("payload", Text, nullable=False),
+          Column("expires_at", Float, nullable=False, index=True))
+    return metadata
+
+
+def _exact_structure(connection, *, revision=HEAD):
     inspector = inspect(connection)
     expected = session_metadata()
+    if revision == HEAD:
+        for table in snapshot_metadata().tables.values():
+            table.to_metadata(expected)
     tables = set(inspector.get_table_names())
     if (tables - {"alembic_version"} != set(expected.tables)
             or inspector.get_view_names()):
@@ -51,7 +67,9 @@ def _exact_structure(connection):
             actual = columns[column.name]
             kind = actual["type"]
             valid_type = (
-                isinstance(column.type, String) and isinstance(kind, String)
+                isinstance(column.type, Text) and isinstance(kind, Text)
+                or isinstance(column.type, String) and not isinstance(column.type, Text)
+                and isinstance(kind, String) and not isinstance(kind, Text)
                 and column.type.length == kind.length
                 or isinstance(column.type, Float) and isinstance(kind, Float)
                 and (connection.dialect.name != "postgresql"
@@ -80,8 +98,10 @@ def _exact_structure(connection):
         elif foreign_keys:
             raise SchemaError("예상하지 않은 세션 외래 키입니다.")
         indexes = inspector.get_indexes(name)
-        expected_indexes = [] if name == "auth_session_families" else [
-            ("ix_auth_session_tokens_family_id", ("family_id",), False)]
+        expected_indexes = {
+            "auth_session_tokens": [("ix_auth_session_tokens_family_id", ("family_id",), False)],
+            "iclass_course_snapshots": [("ix_iclass_course_snapshots_expires_at", ("expires_at",), False)],
+        }.get(name, [])
         if sorted((item["name"], tuple(item["column_names"]), bool(item["unique"]))
                   for item in indexes) != expected_indexes:
             raise SchemaError("세션 인덱스가 일치하지 않습니다.")
@@ -104,25 +124,38 @@ def _alembic(connection):
     return config
 
 
-def upgrade_schema(connection, *, adopt_existing=False):
+def migration_state(connection):
     tables = set(inspect(connection).get_table_names())
     heads = MigrationContext.configure(connection).get_current_heads()
-    if heads:
+    if heads == (HEAD,):
         check_schema(connection)
+        return "current"
+    if heads == (SESSION_REVISION,):
+        _exact_structure(connection, revision=SESSION_REVISION)
+        return "upgrade_required"
+    elif heads:
+        raise SchemaError("지원하지 않는 DB 마이그레이션 버전입니다.")
+    if tables - {"alembic_version"} or inspect(connection).get_view_names():
+        _exact_structure(connection, revision=SESSION_REVISION)
+        return "legacy_adoption_required"
+    return "empty"
+
+
+def upgrade_schema(connection, *, adopt_existing=False):
+    state = migration_state(connection)
+    if state == "current":
         return
-    if tables - {"alembic_version"}:
+    if state == "legacy_adoption_required":
         if not adopt_existing:
             raise SchemaError("기존 DB 채택에는 --adopt-existing이 필요합니다.")
-        _exact_structure(connection)
-        command.stamp(_alembic(connection), HEAD)
-    else:
-        command.upgrade(_alembic(connection), "head")
+        command.stamp(_alembic(connection), SESSION_REVISION)
+    command.upgrade(_alembic(connection), "head")
     check_schema(connection)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Inbbi DB 관리 (비밀 값 출력 없음)")
-    parser.add_argument("action", choices=("upgrade", "check", "cleanup"))
+    parser.add_argument("action", choices=("preflight", "upgrade", "check", "cleanup"))
     parser.add_argument("--config", required=True)
     parser.add_argument("--adopt-existing", action="store_true")
     args = parser.parse_args(argv)
@@ -138,9 +171,27 @@ def main(argv=None):
                                  manage_schema=False)
             try:
                 count = store.cleanup_expired()
+                expired_snapshots = store.course_snapshot_store().cleanup_expired()
             finally:
                 store.close()
             print(f"만료 세션 정리 완료: {count}개 family")
+            print(f"만료 I-Class 수집 결과 정리 완료: {expired_snapshots}개")
+        elif args.action == "preflight":
+            url = make_url(config["databaseUrl"])
+            options = {"hide_parameters": True}
+            if url.get_backend_name() == "sqlite" and url.database not in (None, "", ":memory:"):
+                if url.query.get("uri", "").lower() in ("true", "1"):
+                    if not url.database.startswith("file:"):
+                        raise SchemaError("SQLite URI에는 file: 스킴이 필요합니다.")
+                    url = url.update_query_dict({"mode": "ro"})
+                else:
+                    read_only_uri = Path(url.database).resolve().as_uri() + "?mode=ro"
+                    options["creator"] = lambda: sqlite3.connect(read_only_uri, uri=True)
+            engine = create_engine(url, **options)
+            with engine.begin() as connection:
+                if connection.dialect.name == "postgresql":
+                    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                print(f"DB 마이그레이션 사전 검사: {migration_state(connection)} (target={HEAD})")
         else:
             engine = create_engine(config["databaseUrl"], hide_parameters=True)
             with engine.begin() as connection:

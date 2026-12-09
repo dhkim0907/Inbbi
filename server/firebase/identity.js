@@ -37,13 +37,14 @@ function sessionEndpoint(env) {
 }
 
 function createIdentityBridge({ auth, firestore, serverTimestamp, env = process.env }) {
-  async function resolveUserId(authorization) {
+  async function readSessionApi(authorization, path) {
     const token = /^Bearer ([A-Za-z0-9_-]{1,512})$/i.exec(authorization ?? "")?.[1];
     if (!token) {
       throw new IdentityError(401, "invalid_credentials");
     }
 
     const url = sessionEndpoint(env);
+    url.pathname = path;
     const signal = AbortSignal.timeout(5000);
     let response;
     try {
@@ -65,9 +66,8 @@ function createIdentityBridge({ auth, firestore, serverTimestamp, env = process.
       throw new IdentityError(502, "session_service_error");
     }
 
-    let payload;
     try {
-      payload = await response.json();
+      return await response.json();
     } catch {
       if (signal.aborted) {
         throw new IdentityError(503, "service_unavailable");
@@ -75,7 +75,10 @@ function createIdentityBridge({ auth, firestore, serverTimestamp, env = process.
       throw new IdentityError(502, "session_service_error");
     }
 
-    const uid = payload?.userId;
+  }
+
+  async function resolveUserId(authorization) {
+    const uid = (await readSessionApi(authorization, "/api/v1/auth/me"))?.userId;
     if (typeof uid !== "string" || !/^[a-f0-9]{64}$/.test(uid)) {
       throw new IdentityError(502, "session_service_error");
     }
@@ -84,6 +87,16 @@ function createIdentityBridge({ auth, firestore, serverTimestamp, env = process.
 
   return {
     resolveUserId,
+
+    async courseDeadlines(authorization) {
+      const payload = await readSessionApi(authorization, "/api/v1/course-deadlines");
+      const states = ["ready", "partial", "stale", "unavailable", "not_collected"];
+      if (!states.includes(payload?.status) || !Array.isArray(payload.items)
+          || (payload.collectedAt !== null && typeof payload.collectedAt !== "string")) {
+        throw new IdentityError(502, "session_service_error");
+      }
+      return { status: payload.status, collectedAt: payload.collectedAt, items: payload.items };
+    },
 
     async exchange(authorization) {
       const uid = await resolveUserId(authorization);

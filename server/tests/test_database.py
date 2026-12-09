@@ -8,12 +8,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from alembic import command
+from fastapi.testclient import TestClient
 from sqlalchemy import String, create_engine, event, inspect, insert, select, text
 
+from server.inbbi_server.api import ApiSettings, create_app
 from server.inbbi_server.database import (
-    HEAD, SchemaError, check_schema, main, session_metadata, upgrade_schema,
+    HEAD, SchemaError, _alembic, check_schema, main, migration_state, session_metadata, upgrade_schema,
 )
 from server.inbbi_server.sessions import InvalidSession, SessionStore
+from server.inbbi_server.iclass_courses import Course
 
 
 class DatabaseTests(unittest.TestCase):
@@ -87,6 +91,73 @@ class DatabaseTests(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(before, connection.execute(text("SELECT * FROM auth_session_tokens")).all())
         self.assertEqual(self.store(manage_schema=False).authenticate("synthetic-legacy-token"), "u" * 64)
+
+    def test_upgrade_from_version_one_preserves_existing_sessions(self):
+        self.legacy()
+        with self.engine.begin() as connection:
+            command.stamp(_alembic(connection), "0001")
+        with self.assertRaises(SchemaError):
+            self.store(manage_schema=False)
+        self.migrate()
+        with self.engine.begin() as connection:
+            self.assertIn("iclass_course_snapshots", inspect(connection).get_table_names())
+        self.assertEqual(self.store(manage_schema=False).authenticate("synthetic-legacy-token"), "u" * 64)
+
+    def test_preflight_classifies_schema_without_changing_it(self):
+        with self.engine.begin() as connection:
+            self.assertEqual(migration_state(connection), "empty")
+        self.legacy()
+        with self.engine.begin() as connection:
+            self.assertEqual(migration_state(connection), "legacy_adoption_required")
+            self.assertNotIn("alembic_version", inspect(connection).get_table_names())
+            command.stamp(_alembic(connection), "0001")
+            self.assertEqual(migration_state(connection), "upgrade_required")
+        self.migrate()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["preflight", "--config", str(self.config_path)]), 0)
+        self.assertIn("current (target=0002)", out.getvalue())
+        self.assertNotIn(str(self.config_path), out.getvalue())
+
+    def test_preflight_does_not_create_a_missing_sqlite_file(self):
+        database_file = self.config_path.with_name("sessions.sqlite")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["preflight", "--config", str(self.config_path)]), 1)
+        self.assertFalse(database_file.exists())
+
+    def test_preflight_uses_the_same_file_with_a_sqlite_uri(self):
+        self.migrate()
+        file_uri = self.config_path.with_name("sessions.sqlite").as_uri()
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["databaseUrl"] = f"sqlite:///{file_uri}?mode=rwc&uri=true"
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["preflight", "--config", str(self.config_path)]), 0)
+        self.assertIn("current (target=0002)", output.getvalue())
+
+    def test_api_restores_course_snapshot_after_server_restart(self):
+        initial = self.store()
+        pair = initial.issue("fixture-account")
+        other = initial.issue("other-fixture")
+        initial.course_snapshot_store().record(
+            initial.authenticate(pair.access_token),
+            (Course("7", "fixture course", "https://learn.inha.ac.kr/course/view.php?id=7"),),
+        )
+        initial.close()
+        restarted = self.store(manage_schema=False)
+        app = create_app(None, restarted, ApiSettings(), course_snapshots=restarted.course_snapshot_store())
+        with TestClient(app) as client:
+            course_uri = "/api/v1/courses"
+            headers = {"Authorization": f"Bearer {pair.access_token}"}
+            result = client.get(course_uri, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["status"], "ready")
+            self.assertEqual([item["id"] for item in result.json()["items"]], ["7"])
+            isolated = client.get(course_uri, headers={"Authorization": f"Bearer {other.access_token}"})
+            self.assertEqual(isolated.json()["status"], "not_collected")
+            self.assertEqual(client.post("/api/v1/auth/logout", json={"refreshToken": pair.refresh_token}).status_code, 204)
+            self.assertEqual(client.get(course_uri, headers=headers).status_code, 401)
 
     def test_unknown_or_modified_legacy_schema_is_rejected(self):
         self.legacy()

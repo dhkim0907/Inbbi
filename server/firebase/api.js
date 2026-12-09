@@ -2,7 +2,9 @@ const { IdentityError } = require("./identity");
 
 const TOKEN_PATH = "/api/v1/auth/firebase/token";
 const PROFILE_PATH = "/api/v1/firebase/profile";
+const COURSE_DEADLINES_PATH = "/api/v1/course-deadlines";
 const DOMAIN_ROUTES = [
+  { path: /^\/api\/v1\/calendar\/sync-course-deadlines$/, methods: ["POST"], domain: "deadlineSync" },
   { path: /^\/api\/v1\/calendar\/events$/, methods: ["GET"], domain: "calendar" },
   { path: /^\/api\/v1\/calendar\/app-events$/, methods: ["POST"], domain: "calendar" },
   { path: /^\/api\/v1\/calendar\/app-events\/[^/]+$/, methods: ["PATCH", "DELETE"], domain: "calendar" },
@@ -29,9 +31,10 @@ function createApi(identity, env = process.env, domains = {}) {
   return async (request, response) => {
     const isTokenRoute = request.path === TOKEN_PATH;
     const isProfileRoute = request.path === PROFILE_PATH;
+    const isCourseDeadlinesRoute = request.path === COURSE_DEADLINES_PATH;
     const route = DOMAIN_ROUTES.find(({ path, domain }) =>
       domains[domain] && path.test(request.path));
-    if (!isTokenRoute && !isProfileRoute && !route) {
+    if (!isTokenRoute && !isProfileRoute && !isCourseDeadlinesRoute && !route) {
       return serveApi(request, response);
     }
 
@@ -63,6 +66,9 @@ function createApi(identity, env = process.env, domains = {}) {
 
     try {
       const authorization = request.get("Authorization");
+      if (isCourseDeadlinesRoute) {
+        return response.status(200).json(await identity.courseDeadlines(authorization));
+      }
       if (route) {
         if (["POST", "PATCH", "PUT"].includes(request.method) &&
             (!request.is("application/json") || request.rawBody?.length > 16_384)) {

@@ -27,7 +27,7 @@
 | `stale` | 직전 성공 결과와 수집 시각 표시 |
 | HTTP 401·403 | 앱 세션 갱신 또는 재로그인 흐름 사용 |
 
-`collectedAt`은 마지막 성공한 수집의 UTC 시각이며 수집 결과가 없으면 `null`이다. `progress`는 확인된 경우에만 0–100 숫자이며 값이 없으면 `null`이다. 학교 비밀번호와 브라우저 쿠키를 수집 데이터에 저장하지 않는다. 수강 목록은 프로세스 메모리에 보관하며 최대 500명, 1인당 100건, 15분부터 오래된 데이터로 표시하고 24시간 후 폐기한다. 서버 재시작 뒤에는 새 로그인에서 다시 수집한다.
+`collectedAt`은 마지막 성공한 수집의 UTC 시각이며 수집 결과가 없으면 `null`이다. `progress`는 확인된 경우에만 0–100 숫자이며 값이 없으면 `null`이다. 수집 결과는 앱의 불투명 사용자 키로 서버 DB에 보관하며, 학교 비밀번호와 브라우저 쿠키는 저장하지 않는다. 기존 수집 결과는 서버 재시작 후에도 조회할 수 있고, 15분 이상 경과하면 오래된 데이터로 표시하며, 24시간이 지나면 조회에서 제외한다. 만료 행은 DB 관리 CLI의 `cleanup`으로 삭제한다.
 
 Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으로 변환한다. `null`일 때는 진행률을 미확인 상태로 표시한다.
 
@@ -65,6 +65,7 @@ Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으�
 | `GET /api/v1/learning-items` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, kind, completion, dueAt, sectionLabel}]` |
 | `GET /api/v1/learning-profile` | 필요 | `status`, `collectedAt`, `displayName` |
 | `GET /api/v1/course-notices` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, publishedOn}]` |
+| `GET /api/v1/course-deadlines` | 필요 | `status`, `collectedAt`, `items[{id, courseId, sourceId, kind, title, url, dueAt}]` |
 | `GET /api/v1/notices/public/sources` | 선택 | 공식 공개 공지의 소스 ID·이름·URL |
 | `GET /api/v1/notices/public?source=school` | 선택 | 선택한 공식 목록의 `status`, `collectedAt`, `items[{id, title, url, publishedOn}]` |
 | `GET /api/v1/academic-calendar` | 선택 | 공식 월간 학사일정의 `status`, `month`, `fetchedAt`, `sourceUrl`, `items[{id, title, startDate, endDate}]` |
@@ -72,6 +73,14 @@ Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으�
 `learning-items.kind`는 `lecture`, `quiz`, `course_notice`, `resource`다. `course_notice`는 강좌 공지 게시판 링크다. 게시글 목록은 `/api/v1/course-notices`에서 사용자 본인의 활성 강좌 범위로 조회한다. `sectionLabel`은 강좌 화면의 주차 또는 섹션 제목이며, `dueAt`은 확인된 마감 시각이다. 확인할 수 없는 값은 `null`이다. `completion`은 `completed`, `incomplete`, `unknown`이며, 미수강 집계에는 `lecture`의 확인된 `incomplete`만 사용한다. 강좌 진행률은 학교 화면의 명시적 수치를 우선 사용하며, 전체 학습 수집이 완료되고 강좌 내 모든 강의의 완료 여부를 확인했을 때는 완료 강의 비율을 사용할 수 있다. `displayName`은 본인 메뉴의 표시 이름을 반환한다.
 
 공개 공지는 학교, 학사, 장학, 미래자동차사업단, 교수학습개발센터와 I-Class(`source=iclass`)의 등록된 게시판을 읽는다. `publishedOn`은 확인된 날짜만 YYYY-MM-DD로 반환한다. 학사일정은 [인하대학교 모바일 학사일정](https://m.inha.ac.kr/timetable/eCalendar.aspx)에 표시된 월의 일정이며 시작일·종료일을 모두 포함한다.
+
+마감 API는 사용자별 과제와 학습 스냅샷을 함께 읽어, 확인된 마감 시각을 UTC 마감순으로 반환한다. 대상은 과제·강의·퀴즈이며 제출 또는 완료가 확인된 항목은 제외한다. `id`는 원본 수집 출처·강좌·항목에 기반하며 마감이 바뀌어도 유지된다. `ready`는 두 원본 수집이 완료됐음을 뜻하며 마감 시각이 미확인인 항목은 목록에서 생략한다. `collectedAt`은 사용한 스냅샷 중 가장 이른 수집 시각이다.
+
+Firebase Functions에서도 `GET /api/v1/course-deadlines`를 같은 앱 Bearer로 호출할 수 있다. Functions는 설정된 세션 서버의 고정 마감 경로로 조회를 전달한다. 캘린더와 알림 소비자는 이 목록의 상태와 일정 ID를 사용할 수 있다.
+
+`POST /api/v1/calendar/sync-course-deadlines`에 앱 Bearer와 JSON `{}`를 보내면, Firebase Functions가 서버의 최신 마감 목록을 읽어 Firestore에 반영한다. `ready` 스냅샷에서만 동일한 마감 ID의 일정과 알림 예약을 생성하거나 갱신하고, 목록에서 사라진 항목은 제거한다. 앱에서 직접 만든 일정은 유지된다. 응답에는 수집 상태와 일정·알림 예약 변경 건수가 포함된다.
+
+마감 알림 예약은 기본적으로 마감 24시간 전이다. `deliverCourseDeadlineReminders`가 5분마다 도래한 예약을 조회하고 현재 알림 설정과 마감 시각을 확인한다. 해당 사용자의 앱 알림 목록과 예약 처리 상태를 트랜잭션으로 저장한 뒤, 등록된 해당 사용자 기기에 FCM 전송을 시도한다. 동일 마감에 대한 예약 재실행은 중복 발송을 피하며, FCM 호출에 실패해도 이미 저장한 앱 알림은 유지된다. 에뮬레이터와 데모 프로젝트에서는 앱 알림 목록 저장까지만 처리한다.
 
 ## 실제 I-Class 계정과 로컬 Firebase 연결
 
@@ -160,7 +169,7 @@ Firebase Functions 기본 URL은 `http://127.0.0.1:5001/demo-inbbi/us-central1/a
 
 일정 조회는 최대 62일, 페이지당 100건으로 제한한다. 겹침은 `start < timeMax && end > timeMin`으로 판단한다. 종일 일정의 날짜는 한국 시간대의 자정 기준으로 비교하고, 응답에는 날짜와 배타적 종료일을 그대로 반환한다. 조회에 필요한 [Firestore 복합 인덱스](../firestore.indexes.json)는 에뮬레이터와 운영 설정에 포함한다.
 
-알림 목록은 사용자별로 증가하는 순서에 따라 전달한다. 같은 이벤트의 동일하거나 낮은 버전은 서버 등록 시 무시하고, 늦게 도착한 `listed` 확인은 `opened`를 되돌리지 않는다. 알림 등록은 서버 내부 `enqueue`를 사용한다. 이번 범위는 앱 일정과 알림 REST이며, Google 일정 동기화·WebSocket·실제 FCM 발송은 후속 작업이다.
+알림 목록은 사용자별로 증가하는 순서에 따라 전달한다. 같은 이벤트의 동일하거나 낮은 버전은 서버 등록 시 무시하고, 늦게 도착한 `listed` 확인은 `opened`를 되돌리지 않는다. 마감 예약은 예약 처리기에서 알림 목록에 추가한다. 실제 기기 FCM 수신 검증은 별도 환경에서 진행한다.
 
 자동 통합 검증에서는 위의 상시 실행 서버를 종료한 뒤 `$env:INBBI_FIREBASE_ALLOWED_ORIGINS = 'http://127.0.0.1:8080'`와 `$env:INBBI_TEST_PYTHON = '.venv/Scripts/python.exe'`를 지정하고 아래 명령을 실행한다. 테스트가 모의 I-Class 서버를 시작하고 종료한다.
 

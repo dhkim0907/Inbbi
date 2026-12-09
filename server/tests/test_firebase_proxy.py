@@ -84,3 +84,18 @@ class FirebaseEmulatorModeTests(unittest.TestCase):
         rejected = client.post("/api/v1/notifications/a/b/receipts", json={"status": "opened"})
         self.assertEqual(rejected.status_code, 404)
         factory.assert_called_once()
+
+    def test_course_deadline_sync_forwards_app_bearer_and_empty_body(self):
+        def upstream(request):
+            self.assertEqual(request.method, "POST")
+            self.assertTrue(request.url.path.endswith("/api/v1/calendar/sync-course-deadlines"))
+            self.assertEqual(request.headers["Authorization"], "Bearer app-session")
+            self.assertNotIn("Cookie", request.headers)
+            self.assertEqual(request.content, b"{}")
+            return httpx.Response(200, json={"status": "ready"})
+
+        self.mock_upstream(upstream)
+        client = TestClient(build_app(firebase_emulator=True))
+        response = client.post("/api/v1/calendar/sync-course-deadlines", json={},
+                               headers={"Authorization": "Bearer app-session"})
+        self.assertEqual(response.json(), {"status": "ready"})
