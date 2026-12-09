@@ -8,7 +8,8 @@ from weakref import WeakKeyDictionary
 from .iclass_courses import SCHOOL_ORIGIN, _school_url
 
 
-_PATHS = {"/course/view.php", "/mod/assign/index.php", "/mod/ubboard/view.php"}
+_PATHS = {"/course/view.php", "/mod/assign/index.php", "/mod/ubboard/view.php",
+          "/report/ubcompletion/user_progress_a.php"}
 _COURSE_QUERY = re.compile(r"id=[1-9][0-9]{0,17}")
 _BOARD_QUERY = re.compile(r"id=[1-9][0-9]{0,17}(?:&page=[1-9][0-9]{0,5})?")
 _REQUEST_TIMEOUT_MS = 8000

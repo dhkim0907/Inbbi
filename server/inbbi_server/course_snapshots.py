@@ -10,6 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from .course_deadlines import project_deadlines
+from .course_progress import project_progress
 from .learning_profile import LearningProfile
 
 if TYPE_CHECKING:
@@ -183,6 +184,7 @@ class CourseSnapshotStore:
             "id": item.item_id, "courseId": item.course_id, "title": item.title,
             "url": item.url, "kind": item.kind, "completion": item.completion,
             "dueAt": item.due_at, "sectionLabel": item.section_label,
+            **({"studyEndAt": item.study_end_at} if item.study_end_at else {}),
         })
 
     def get_course_notices(self, user_id: str):
@@ -196,6 +198,11 @@ class CourseSnapshotStore:
             assignments = self.get_assignments(user_id)
             learning = self.get_learning_items(user_id)
         return project_deadlines(assignments, learning)
+
+    def get_course_progress(self, user_id: str, *, week_start=None):
+        with self._lock:
+            return project_progress(self.get_assignments(user_id), self.get_learning_items(user_id),
+                                    week_start=week_start)
 
     def get_profile(self, user_id: str):
         profile = self._get(self._profiles, user_id, lambda item: item)

@@ -63,7 +63,12 @@ Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으�
 | 경로 | 앱 Bearer | 응답 |
 | --- | --- | --- |
 | `GET /api/v1/learning-items` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, kind, completion, dueAt, sectionLabel}]` |
-| `GET /api/v1/learning-profile` | 필요 | `status`, `collectedAt`, `displayName` |
+| `GET /api/v1/learning-profile` | 필요 | `status`, `collectedAt`, `displayName`, `department`, `grade` |
+| `GET /api/v1/course-progress` | 필요 | `status`, `sourceStatus`, `overall`, `thisWeek` |
+
+`weekStart=YYYY-MM-DD`에 한국시간 기준 월요일을 지정하면 최근 수집한 출석 기록을 바탕으로 해당 주차를 집계한다. `thisWeek` 필드의 `startDate`와 `endDateExclusive`에 선택 범위를 반환한다.
+
+진행률은 본인 활성 강좌의 I-Class 수집 결과를 집계한다. `overall`은 전체 과제 제출 및 강의 이수를, `thisWeek`는 한국시간 월요일부터 다음 월요일 직전까지의 과제 마감과 강의 주차를 집계한다. 주차 날짜가 없으면 강의의 마감 또는 학습 기간 종료를 사용한다. `byCourse`는 강좌별 주간 집계이며 `combined`는 주간 과제와 강의의 합계다. 날짜가 확인되지 않는 항목은 `undated`에 집계한다. `ratio`는 상태가 확인된 항목의 완료 비율(0~1)이며 확인된 항목이 없으면 `null`이다.
 | `GET /api/v1/course-notices` | 필요 | `status`, `collectedAt`, `items[{id, courseId, title, url, publishedOn}]` |
 | `GET /api/v1/course-deadlines` | 필요 | `status`, `collectedAt`, `items[{id, courseId, sourceId, kind, title, url, dueAt}]` |
 | `GET /api/v1/notices/public/sources` | 선택 | 공식 공개 공지의 소스 ID·이름·URL |

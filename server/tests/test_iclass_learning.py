@@ -23,6 +23,24 @@ class FakePage:
 
 
 class LearningCollectorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_attendance_is_matched_only_inside_its_course_and_week(self):
+        video = {"href": "/mod/vod/view.php?id=11", "title": "강의",
+                 "sectionLabel": "15주차 [12월07일 - 12월13일]",
+                 "studyWindow": "2026-12-07 00:00:00 ~ 2026-12-20 23:59:59"}
+        documents = tuple(dict(snapshot([video]), attendance=f"/report/ubcompletion/progress.php?id={key}")
+                          for key in ("1", "2"))
+        reports = ([{"week": "15", "title": "강의", "state": "O"}],
+                   [{"week": "15", "title": "강의", "state": "X"}])
+        with patch(COLLECT, new=AsyncMock(side_effect=[documents, reports])) as collect:
+            result = await collect_learning(FakePage(), (course("1"), course("2")))
+        self.assertEqual(tuple(collect.await_args.args[1]), tuple(
+            f"{ORIGIN}/report/ubcompletion/user_progress_a.php?id={key}" for key in ("1", "2")
+        ))
+        self.assertEqual([(item.course_id, item.completion) for item in result.items],
+                         [("1", "completed"), ("2", "incomplete")])
+        self.assertEqual(result.items[0].study_end_at, "2026-12-20T14:59:59Z")
+        self.assertIsNone(result.items[0].due_at)
+
     async def test_classifies_only_trusted_links_and_returns_confirmed_metadata(self):
         page = FakePage()
         documents = (snapshot([

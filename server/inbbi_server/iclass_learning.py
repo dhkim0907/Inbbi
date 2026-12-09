@@ -1,6 +1,6 @@
 """Read visible activity metadata without visiting activities."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 import re
 from urllib.parse import urljoin
@@ -89,7 +89,8 @@ _SNAPSHOT = r"""() => {
         entries.push({
             href: (link.getAttribute('href') || '').slice(0, 501),
             title: (title?.textContent || link.textContent || '').slice(0, 251),
-            sectionLabel: sectionName?.textContent.slice(0, 161),
+            sectionLabel: (section?.getAttribute('aria-label') || sectionName?.textContent)?.slice(0, 161),
+            studyWindow: row.matches('.modtype_vod') ? row.querySelector('.displayoptions .text-ubstrap')?.textContent.trim() : null,
             forumType: row.getAttribute('data-forum-type'),
             completion: row.getAttribute('data-completion-state') ||
                 row.getAttribute('data-completionstate') ||
@@ -100,7 +101,32 @@ _SNAPSHOT = r"""() => {
                 due?.getAttribute('data-due-timestamp')
         });
     }
-    return {items: entries, partial};
+    const attendance = [...document.querySelectorAll('#coursemos-course-menu a[href]')]
+        .find(link => link.textContent.trim() === '온라인출석부');
+    return {items: entries, partial, attendance: attendance?.getAttribute('href')};
+}"""
+
+_ATTENDANCE = r"""() => {
+    const table = document.querySelector('#region-main table.user_progress_table');
+    if (!table) return [];
+    if (!Array.from(table.querySelectorAll('thead th')).some(cell => cell.textContent.trim() === '출석')) return [];
+    let week = null;
+    let remaining = 0;
+    const result = [];
+    for (const row of table.querySelectorAll('tbody tr')) {
+        const cells = [...row.cells];
+        if (cells.length === 6) {
+            week = cells[0].textContent.trim();
+            remaining = cells[0].rowSpan;
+        }
+        if (remaining <= 0 || !/^\d{1,2}$/.test(week) || ![4, 6].includes(cells.length)) continue;
+        remaining--;
+        const title = cells[cells.length === 6 ? 1 : 0];
+        const state = cells[cells.length === 6 ? 4 : 3].textContent.trim();
+        if (!title.querySelector('img[src*="/vod/"]')) continue;
+        result.push({week, title: title.textContent.trim(), state});
+    }
+    return result;
 }"""
 
 
@@ -114,6 +140,7 @@ class LearningItem:
     completion: str = "unknown"
     due_at: str | None = None
     section_label: str | None = None
+    study_end_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +172,21 @@ def _due_at(value) -> str | None:
         return date.isoformat().replace("+00:00", "Z")
     except (ValueError, OverflowError, OSError):
         return None
+
+
+def _study_due(value):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s*~\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", value)
+    return _due_at(match[1].replace(" ", "T") + "+09:00") if match else None
+
+
+def _attendance_states(rows):
+    matches = {}
+    for row in rows if isinstance(rows, list) else ():
+        key = (row["week"], " ".join(row["title"].split()))
+        matches.setdefault(key, []).append({"O": "completed", "○": "completed", "X": "incomplete", "×": "incomplete"}.get(row["state"], "unknown"))
+    return {key: states[0] for key, states in matches.items() if len(states) == 1}
 
 
 def _item(entry, course_id: str, course_url: str) -> tuple[LearningItem | None, bool]:
@@ -188,6 +230,7 @@ def _item(entry, course_id: str, course_url: str) -> tuple[LearningItem | None, 
         f"{SCHOOL_ORIGIN}{url.path}?{url.query}",
         kind, _completion(entry.get("completion")), _due_at(entry.get("due")),
         section_label if 0 < len(section_label) <= _SECTION_LABEL_MAX else None,
+        _study_due(entry.get("studyWindow")) if module == "vod" else None,
     ), False
 
 
@@ -205,6 +248,14 @@ async def collect_learning(page, courses: tuple[Course, ...]) -> LearningBatch |
         return None
     targets = tuple(f"{SCHOOL_ORIGIN}/course/view.php?id={course_id}" for course_id in course_ids)
     documents = await collect_course_pages(page, targets, _SNAPSHOT)
+    report_targets = {}
+    for course_id, raw in zip(course_ids, documents, strict=True):
+        expected = f"{SCHOOL_ORIGIN}/report/ubcompletion/progress.php?id={course_id}"
+        href = raw.get("attendance") if isinstance(raw, dict) else None
+        if isinstance(href, str) and urljoin(SCHOOL_ORIGIN, href) == expected:
+            report_targets[course_id] = f"{SCHOOL_ORIGIN}/report/ubcompletion/user_progress_a.php?id={course_id}"
+    reports = await collect_course_pages(page, report_targets.values(), _ATTENDANCE) if report_targets else ()
+    attendance = {key: _attendance_states(rows) for key, rows in zip(report_targets, reports, strict=True)}
 
     items = {}
     checked = 0
@@ -220,6 +271,11 @@ async def collect_learning(page, courses: tuple[Course, ...]) -> LearningBatch |
             item, unknown = _item(entry, course_id, target)
             unknown_entries += unknown
             if item is not None:
+                if item.kind == "lecture" and item.completion == "unknown":
+                    week = re.match(r"^(\d{1,2})(?:주차\b|$)", item.section_label or "")
+                    state = attendance.get(course_id, {}).get((week[1], item.title)) if week else None
+                    if state:
+                        item = replace(item, completion=state)
                 items.setdefault((item.course_id, item.item_id), item)
         partial |= incomplete_rows or unknown_entries > 0
         trace.info("learning course=%d rows=%d incomplete_rows=%s unknown_entries=%d",

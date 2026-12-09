@@ -6,12 +6,15 @@ import json
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from datetime import date, timedelta
+from functools import partial
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from .course_progress import project_progress
 from .course_snapshots import CourseSnapshotStore
 from .iclass_login import LoginStatus
 from .sessions import InvalidSession
@@ -276,13 +279,13 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         except InvalidSession:
             return error("invalid_credentials", 401)
 
-    async def collection_response(request: Request, getter):
+    async def collection_response(request: Request, getter, *, empty=None):
         try:
             user = await authenticate_bearer(request)
         except InvalidSession:
             return error("invalid_credentials", 401)
         if getter is None:
-            return {"status": "not_collected", "collectedAt": None, "items": []}
+            return empty() if empty else {"status": "not_collected", "collectedAt": None, "items": []}
         return await run_in_threadpool(getter, user)
 
     @app.get("/api/v1/courses")
@@ -322,6 +325,23 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
     async def course_deadlines(request: Request):
         return await collection_response(
             request, course_snapshots.get_course_deadlines if course_snapshots else None,
+        )
+
+    @app.get("/api/v1/course-progress")
+    async def course_progress(request: Request):
+        raw_week = request.query_params.get("weekStart")
+        week_start = None
+        if raw_week is not None:
+            try:
+                week_start = date.fromisoformat(raw_week)
+                if (raw_week != week_start.isoformat() or week_start.weekday() != 0
+                        or week_start > date.max - timedelta(days=7)):
+                    return error("invalid_input", 400)
+            except ValueError:
+                return error("invalid_input", 400)
+        return await collection_response(
+            request, partial(course_snapshots.get_course_progress, week_start=week_start) if course_snapshots else None,
+            empty=partial(project_progress, week_start=week_start),
         )
 
     return app

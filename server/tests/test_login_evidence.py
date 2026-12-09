@@ -53,7 +53,7 @@ class CollectTest(unittest.IsolatedAsyncioTestCase):
             async def evaluate(self, expression):
                 if self.redirected:
                     raise AssertionError("must not read a different account")
-                return {"department": ["컴퓨터공학과"], "grade": ["3 학년"]}
+                return {"department": ["컴퓨터공학과"], "affiliation": ["공과대학"], "grade": ["3 학년"]}
 
             async def close(self):
                 self.closed = True

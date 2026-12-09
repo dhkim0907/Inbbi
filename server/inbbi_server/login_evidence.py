@@ -25,6 +25,20 @@ def _grade(value):
 async def collect_learning_profile(page):
     if not IClassLogin._trusted_origin(page.url):
         return None
+    try:
+        async with asyncio.timeout(1.5):
+            trigger = page.locator(".user-info-menu .user-info-popover")
+            if await trigger.count() == 1:
+                popup = page.locator(".user-info-menu .popover-content .user-info-picture")
+                if not await popup.is_visible():
+                    await trigger.click(timeout=900)
+                if IClassLogin._trusted_origin(page.url) and await popup.count() == 1:
+                    department = _single_text(await popup.locator("p.department").all_text_contents())
+                    name = _single_text(await popup.locator("h4").all_text_contents())
+                    if department:
+                        return LearningProfile(name, department)
+    except Exception:
+        pass
     menu = await page.evaluate("""() => {
         const menus = '.usermenu, [data-region="usermenu"]';
         const links = [...document.querySelectorAll(menus)]
@@ -57,15 +71,19 @@ async def collect_learning_profile(page):
                         fields = await tab.evaluate("""() => {
                             const main = document.querySelector('main, [role="main"], #region-main');
                             if (!main) return {};
-                            const fields = {department: [], grade: []};
-                            for (const label of main.querySelectorAll('dt, th, .label')) {
+                            const fields = {department: [], affiliation: [], grade: []};
+                            const labels = 'dt, th, .label, .contentnode > :is(h3, h4, h5, h6, strong)';
+                            for (const label of main.querySelectorAll(labels)) {
                                 const pair = label.nextElementSibling;
-                                if (!pair?.matches('dd, td, .value') || !pair.getClientRects().length) continue;
-                                const key = label.textContent.trim().replace(/[:：]$/, '').trim();
-                                if (['소속', '학과', '소속 학과', '소속학과', '학부(과)', 'Department'].includes(key)) {
+                                if (!pair || (!pair.matches('dd, td, .value') &&
+                                    !(label.parentElement.matches('.contentnode') && pair.matches('div, p, span')))) continue;
+                                if (!pair.getClientRects().length || pair.closest('[hidden], [aria-hidden="true"]')) continue;
+                                const key = label.textContent.trim().replace(/[:：]$/, '').trim().toLowerCase();
+                                if (['학과', '소속 학과', '소속학과', '학부(과)', 'department'].includes(key)) {
                                     fields.department.push(pair.textContent);
                                 }
-                                if (['학년', 'Grade', 'Year of study'].includes(key)) {
+                                if (['소속', 'affiliation'].includes(key)) fields.affiliation.push(pair.textContent);
+                                if (['학년', 'grade', 'year of study'].includes(key)) {
                                     fields.grade.push(pair.textContent);
                                 }
                             }
@@ -77,7 +95,10 @@ async def collect_learning_profile(page):
                     await tab.close()
         except Exception:
             pass
-    department = _single_text(fields.get("department", []))
+    departments = fields.get("department", [])
+    if not any(isinstance(value, str) and value.strip() for value in departments):
+        departments = fields.get("affiliation", [])
+    department = _single_text(departments)
     grades = {_grade(value) for value in fields.get("grade", [])}
     grades.discard(None)
     grade = grades.pop() if len(grades) == 1 else None

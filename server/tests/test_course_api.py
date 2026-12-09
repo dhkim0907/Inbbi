@@ -8,6 +8,7 @@ from server.inbbi_server.api import ApiSettings, create_app
 from server.inbbi_server.course_snapshots import CourseSnapshotStore
 from server.inbbi_server.iclass_courses import Course
 from server.inbbi_server.iclass_login import LoginResult, LoginStatus
+from server.inbbi_server.learning_profile import LearningProfile
 from server.inbbi_server.sessions import SessionStore
 
 
@@ -23,10 +24,38 @@ class _School:
     async def login(self, login_id, password):
         if login_id not in self.courses or password != "test-password":
             return LoginResult(LoginStatus.INVALID_CREDENTIALS)
-        return LoginResult(LoginStatus.LOGIN_CONFIRMED, courses=self.courses[login_id])
+        profile = LearningProfile(department="컴퓨터공학과") if login_id == "test-a" else None
+        return LoginResult(LoginStatus.LOGIN_CONFIRMED, courses=self.courses[login_id], profile=profile)
 
 
 class CourseApiTests(unittest.TestCase):
+    def test_course_progress_requires_an_app_session(self):
+        path = "/api/v1/course-progress"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        pair = self.sessions.issue("test-a")
+        response = self.client.get(path, headers={"Authorization": f"Bearer {pair.access_token}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "not_collected")
+        self.assertIsNone(response.json()["thisWeek"]["combined"]["ratio"])
+        headers = {"Authorization": f"Bearer {pair.access_token}"}
+        prior = self.client.get(path, headers=headers, params={"weekStart": "2026-09-28"})
+        self.assertEqual(prior.json()["thisWeek"]["startDate"], "2026-09-28")
+        self.assertEqual(self.client.get(path, headers=headers, params={"weekStart": "2026-09-29"}).status_code, 400)
+
+    def test_learning_profile_returns_only_the_authenticated_department(self):
+        path = "/api/v1/learning-profile"
+        first = self._login("test-a").json()
+        second = self._login("test-b").json()
+        first_headers = {"Authorization": f"Bearer {first['accessToken']}"}
+        second_headers = {"Authorization": f"Bearer {second['accessToken']}"}
+        response = self.client.get(path, headers=first_headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["department"], "컴퓨터공학과")
+        self.assertIsNone(self.client.get(path, headers=second_headers).json()["department"])
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self.client.post("/api/v1/auth/logout", json={"refreshToken": first["refreshToken"]})
+        self.assertEqual(self.client.get(path, headers=first_headers).status_code, 401)
+
     def setUp(self):
         self.now = 0
         self.school = _School()
