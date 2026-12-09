@@ -93,6 +93,7 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
     from .iclass_courses import collect_courses
     from .iclass_learning import collect_learning
     from .public_academic_calendar import add_academic_calendar_routes
+    from .custom_notices import add_custom_notice_routes
     from .public_notices import add_public_notice_routes
     from .sessions import SessionStore
 
@@ -153,6 +154,7 @@ def build_app(*, browser_channel=None, firebase_emulator=False):
         provider, store, settings, lifespan=lifespan, course_snapshots=store.course_snapshot_store(),
     )
     add_public_notice_routes(app)
+    add_custom_notice_routes(app)
     add_academic_calendar_routes(app)
     if firebase_emulator:
         add_firebase_emulator_proxy(app)

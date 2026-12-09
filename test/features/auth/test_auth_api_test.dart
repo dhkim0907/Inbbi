@@ -86,7 +86,7 @@ void main() {
   }
 
   for (final width in [390.0, 1280.0]) {
-    testWidgets('마이 탭에서 실제 이름·소속·학년을 표시한다 ($width)', (tester) async {
+    testWidgets('마이 탭에서 이름·소속을 표시하고 학년을 숨긴다 ($width)', (tester) async {
       tester.view.physicalSize = Size(width, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -146,7 +146,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('도현'), findsOneWidget);
       expect(find.text('김도현'), findsOneWidget);
-      expect(find.text('컴퓨터공학과 · 3학년'), findsOneWidget);
+      expect(find.text('컴퓨터공학과'), findsOneWidget);
+      expect(find.textContaining('3학년'), findsNothing);
+      expect(find.textContaining('학년 미확인'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

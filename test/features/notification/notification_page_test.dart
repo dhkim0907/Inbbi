@@ -27,6 +27,7 @@ void main() {
           ),
         ),
       );
+      expect(find.text('테스트 알림'), findsNothing);
       expect(find.text('표시할 알림이 없어요.'), findsOneWidget);
       await service.receive(event('a'));
       await tester.pumpAndSettle();

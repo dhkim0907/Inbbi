@@ -1,13 +1,12 @@
 import 'dart:async';
-import 'realtime/realtime_scope.dart';
-import 'package:flutter/foundation.dart';
+
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/base_view.dart';
 import '../../core/widgets/notification_bell_button.dart';
 import 'notification_scope.dart';
-import 'notification_service.dart';
+import 'realtime/realtime_scope.dart';
 
 class NotificationPage extends StatefulWidget {
   const NotificationPage({super.key});
@@ -79,25 +78,6 @@ class _NotificationPageState extends State<NotificationPage> {
                         : null,
                     child: const Text('모두 읽음'),
                   ),
-                  if (kDebugMode)
-                    TextButton.icon(
-                      icon: const Icon(Icons.add_alert_outlined),
-                      label: const Text('테스트 알림'),
-                      onPressed: !service.initialized
-                          ? null
-                          : () {
-                              final now = DateTime.now();
-                              service.receive(
-                                AppNotification(
-                                  id: 'debug-${now.microsecondsSinceEpoch}',
-                                  title: '테스트 마감 알림',
-                                  body: '알림을 누르면 캘린더로 이동해요.',
-                                  kind: NotificationKind.deadline,
-                                  createdAt: now,
-                                ),
-                              );
-                            },
-                    ),
                 ],
               ),
               if (service.error != null)

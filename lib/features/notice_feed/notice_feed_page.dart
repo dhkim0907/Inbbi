@@ -6,26 +6,56 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/base_view.dart';
 import '../../core/widgets/notification_bell_button.dart';
+import '../auth/auth_scope.dart';
+import '../auth/auth_session_service.dart';
+import 'notice_feed_api.dart';
 import 'notice_source_dialogs.dart';
 import 'notice_sources.dart';
 
 class NoticeFeedPage extends StatefulWidget {
-  const NoticeFeedPage({super.key, this.sources});
+  const NoticeFeedPage({super.key, this.sources, this.api, this.active = true});
   final NoticeSources? sources;
+  final NoticeFeedApi? api;
+  final bool active;
   @override
   State<NoticeFeedPage> createState() => _NoticeFeedPageState();
 }
 
 class _NoticeFeedPageState extends State<NoticeFeedPage> {
+  static const _filterIds = {'all', 'school', 'scholarship'};
+  static const _iClassFilter = NoticeSource(
+    id: 'iclass',
+    name: 'I-Class',
+    color: 0xFF7560C5,
+    builtIn: true,
+  );
+
   late final _sources =
       widget.sources ?? NoticeSources(PreferencesNoticeSourceStorage());
+  List<NoticeSource> get _filters => [
+    ..._sources.sources.where((source) => _filterIds.contains(source.id)),
+    _iClassFilter,
+    ..._sources.customBoards,
+  ];
+
   final _search = TextEditingController();
   String _selected = 'all';
+  AuthSessionService? _auth;
+  Future<NoticeFeed?>? _request;
+  final _customItems = <String, List<NoticeItem>>{};
+  final _customErrors = <String, String>{};
+  final _customSettings = <String, (String, String, String, String, String)>{};
+  final _customRequests = <String, Object>{};
+
+  NoticeFeedApi? get _api {
+    final base = _auth?.baseUrl;
+    return widget.api ?? (base == null ? null : NoticeFeedApi(base));
+  }
 
   @override
   void initState() {
     super.initState();
-    unawaited(_sources.initialize());
+    unawaited(_initializeSources());
   }
 
   @override
@@ -35,245 +65,421 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
     super.dispose();
   }
 
-  Future<void> _addSource() async {
-    final id = await showDialog<String>(
-      context: context,
-      builder: (_) => NoticeSourceWizard(sources: _sources),
-    );
-    if (id != null && mounted) setState(() => _selected = id);
+  Future<void> _initializeSources() async {
+    await _sources.initialize();
+    if (mounted && widget.active) await _refreshCustom();
   }
 
-  List<_NoticeItem> get _notices => [
-    const _NoticeItem(
-      'scholarship',
-      '장학',
-      '2026-1 소프트웨어융합공학과 장학금 신청 안내',
-      '학과공지 · 2026.06.02 · 마감 D-3',
-    ),
-    const _NoticeItem('school', '비교과', '학습지원센터 비교과 프로그램 모집', '학습지원센터 · 새 공지'),
-    const _NoticeItem('school', '학사', '인하대학교 학사일정 변경 안내', '학교공지 · 일정 추가 가능'),
-    for (final source in _sources.sources.where((s) => !s.builtIn)) ...[
-      _NoticeItem(
-        source.id,
-        source.name,
-        '${source.name} · ${switch (source.id) {
-          'career' => '하반기 채용설명회 신청 안내',
-          'global' => '교환학생 설명회 신청 안내',
-          _ => '신입 회원 모집 안내',
-        }}',
-        '예시 공지 · 2026.09.30',
-      ),
-      _NoticeItem(
-        source.id,
-        source.name,
-        '${source.name} · ${switch (source.id) {
-          'career' => '이력서 작성 특강 모집',
-          'global' => '국제교류 프로그램 모집',
-          _ => '10월 활동 일정 안내',
-        }}',
-        '예시 공지 · 2026.09.29',
-      ),
-    ],
-  ];
+  Future<void> _addSource() async {
+    final result = await showDialog<NoticeSourceResult>(
+      context: context,
+      builder: (_) => NoticeSourceWizard(sources: _sources, api: _api),
+    );
+    if (result == null || !mounted) return;
+    final source = result.source;
+    setState(() {
+      _selected = source.id;
+      _customSettings[source.id] = _settingsFor(source);
+      _customItems[source.id] = result.items;
+      _customErrors.remove(source.id);
+      _search.clear();
+    });
+  }
 
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _sources,
-    builder: (context, _) {
-      final selected = _sources.sources.any((s) => s.id == _selected)
-          ? _selected
-          : 'all';
-      final query = _search.text.trim().toLowerCase();
-      final notices = _notices
-          .where(
-            (item) =>
-                (selected == 'all' || item.sourceId == selected) &&
-                item.title.toLowerCase().contains(query),
-          )
-          .toList();
-      return BaseView(
-        backgroundColor: const Color(0xFFF6F7F9),
-        mobileBuilder: (_) => _body(notices, selected, false),
-        desktopBuilder: (_) => _body(notices, selected, true),
-      );
-    },
+  Future<void> _manageSources() async {
+    final before = {for (final board in _sources.customBoards) board.id: board};
+    await showDialog<void>(
+      context: context,
+      builder: (_) => NoticeSourceManager(sources: _sources, api: _api),
+    );
+    if (!mounted) return;
+    if (!_filters.any((source) => source.id == _selected)) {
+      setState(() => _selected = 'all');
+    }
+    final after = {for (final board in _sources.customBoards) board.id: board};
+    final changed = {
+      for (final board in after.values)
+        if (before[board.id] case final previous?)
+          if (previous.enabled != board.enabled ||
+              _settingsFor(previous) != _settingsFor(board))
+            board.id,
+    };
+    changed.addAll(after.keys.where((id) => !before.containsKey(id)));
+    if (changed.isNotEmpty || before.keys.any((id) => !after.containsKey(id))) {
+      await _refreshCustom(only: changed);
+    }
+  }
+
+  (String, String, String, String, String) _settingsFor(NoticeSource board) => (
+    board.url,
+    board.rowSelector,
+    board.titleSelector,
+    board.linkSelector,
+    board.dateSelector,
   );
 
-  Widget _body(List<_NoticeItem> notices, String selected, bool desktop) =>
-      SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          desktop ? 60 : 20,
-          desktop ? 46 : 36,
-          desktop ? 60 : 20,
-          36,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Future<void> _refreshCustom({Set<String>? only}) async {
+    final api = _api;
+    final boards = _sources.customBoards.toList();
+    final active = boards
+        .where(
+          (board) => board.enabled && (only == null || only.contains(board.id)),
+        )
+        .toList();
+    final request = Object();
+    setState(() {
+      final ids = boards.map((board) => board.id).toSet();
+      _customItems.removeWhere((id, _) => !ids.contains(id));
+      _customErrors.removeWhere((id, _) => !ids.contains(id));
+      _customSettings.removeWhere((id, _) => !ids.contains(id));
+      _customRequests.removeWhere((id, _) => !ids.contains(id));
+      for (final board in boards) {
+        final settings = _settingsFor(board);
+        if (_customSettings[board.id] != settings) {
+          _customItems.remove(board.id);
+          _customErrors.remove(board.id);
+          _customRequests.remove(board.id);
+          _customSettings[board.id] = settings;
+        }
+        if (!board.enabled) {
+          _customErrors.remove(board.id);
+          _customRequests.remove(board.id);
+        }
+      }
+      for (final board in active) {
+        if (api == null) {
+          _customRequests.remove(board.id);
+          _customErrors[board.id] = '공지 수집 서버에 연결해 주세요.';
+        } else {
+          _customRequests[board.id] = request;
+        }
+      }
+    });
+    if (api == null) return;
+    // The server processes up to four custom boards at once.
+    for (var start = 0; start < active.length; start += 4) {
+      final chunk = active
+          .skip(start)
+          .take(4)
+          .where((board) => _customRequests[board.id] == request);
+      final results = await Future.wait(
+        chunk.map((board) async => (board.id, await api.fetchCustom(board))),
+      );
+      if (!mounted) return;
+      setState(() {
+        for (final (id, feed) in results) {
+          if (_customRequests[id] != request) continue;
+          _customRequests.remove(id);
+          final error = feed.error;
+          if (error == null) {
+            _customItems[id] = feed.items;
+            _customErrors.remove(id);
+          } else {
+            _customErrors[id] = error;
+          }
+        }
+      });
+    }
+  }
+
+  void _retry() {
+    if (_sources.customBoards.any((board) => board.id == _selected)) {
+      unawaited(_refreshCustom(only: {_selected}));
+    } else {
+      setState(() => _request = _load());
+      if (_selected == 'all') unawaited(_refreshCustom());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final auth = AuthScope.maybeOf(context);
+    if (!identical(_auth, auth) || (widget.active && _request == null)) {
+      _auth = auth;
+      _request = widget.active ? _load() : null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(NoticeFeedPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && (!oldWidget.active || widget.api != oldWidget.api)) {
+      _request = _load();
+      if (_sources.ready) unawaited(_refreshCustom());
+    }
+  }
+
+  Future<NoticeFeed?> _load() async {
+    final api = _api;
+    if (api == null) return null;
+    String? token;
+    try {
+      token = await _auth?.refreshIfNeeded();
+    } catch (_) {
+      // Public notices remain available when the I-Class session cannot refresh.
+    }
+    return api.fetch(accessToken: token);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<NoticeFeed?>(
+    key: ObjectKey(_request),
+    future: _request,
+    builder: (context, snapshot) => AnimatedBuilder(
+      animation: _sources,
+      builder: (context, _) {
+        final query = _search.text.trim().toLowerCase();
+        final feed = snapshot.data;
+        final board = _sources.customBoards
+            .where((board) => board.id == _selected)
+            .firstOrNull;
+        final matching = <String, NoticeItem>{};
+        final window = _api?.dateWindow ?? NoticeDateWindow(DateTime.now());
+        for (final item in [
+          ...?feed?.items,
+          for (final items in _customItems.values) ...items,
+        ]) {
+          if (window.includes(item) &&
+              (_selected == 'all' || item.sourceId == _selected) &&
+              item.title.toLowerCase().contains(query)) {
+            matching.putIfAbsent(item.url, () => item);
+          }
+        }
+        final notices = matching.values.toList()
+          ..sort(
+            (a, b) => (b.publishedOn ?? '').compareTo(a.publishedOn ?? ''),
+          );
+        final loading =
+            (board == null &&
+                snapshot.connectionState == ConnectionState.waiting) ||
+            (_selected == 'all'
+                ? _customRequests.isNotEmpty
+                : _customRequests.containsKey(_selected));
+        final boardError = _customErrors[_selected];
+        final message = switch (board) {
+          _ when loading => null,
+          NoticeSource(enabled: false) => '이 게시판의 수집을 일시정지했어요.',
+          NoticeSource() when boardError != null =>
+            notices.isNotEmpty ? '$boardError 이전에 가져온 공지를 표시해요.' : boardError,
+          null when snapshot.hasError || feed?.unavailable == true =>
+            notices.isEmpty ? '공지를 불러오지 못했어요.' : '일부 공지를 불러오지 못했어요.',
+          null when _selected == 'all' && _customErrors.isNotEmpty =>
+            '일부 추가 게시판을 불러오지 못했어요. 해당 필터에서 상태를 확인해 주세요.',
+          null when feed?.stale == true => '이전에 수집한 공지가 포함되어 있어요.',
+          _ => null,
+        };
+        return BaseView(
+          backgroundColor: const Color(0xFFF6F7F9),
+          mobileBuilder: (_) => _body(
+            notices,
+            false,
+            loading,
+            message,
+            board?.enabled != false,
+            query.isNotEmpty,
+          ),
+          desktopBuilder: (_) => _body(
+            notices,
+            true,
+            loading,
+            message,
+            board?.enabled != false,
+            query.isNotEmpty,
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget _body(
+    List<NoticeItem> notices,
+    bool desktop,
+    bool loading,
+    String? message,
+    bool canRetry,
+    bool searching,
+  ) => SingleChildScrollView(
+    padding: EdgeInsets.fromLTRB(
+      desktop ? 60 : 20,
+      desktop ? 46 : 36,
+      desktop ? 60 : 20,
+      36,
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Row(
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '공지 모아보기',
+                    style: AppTextStyles.heading1.copyWith(
+                      fontSize: 27,
+                      letterSpacing: -1,
+                      color: const Color(0xFF282F38),
+                    ),
+                  ),
+                  if (desktop) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      '학교·장학·I-Class 공지를 한곳에서 확인해요.',
+                      style: TextStyle(fontSize: 12, color: noticeMuted),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            NotificationBellButton(
+              backgroundColor: noticeBrand,
+              icon: SizedBox.square(
+                dimension: 19,
+                child: SvgPicture.asset(
+                  'assets/icons/notice/bell.svg',
+                  excludeFromSemantics: true,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 25),
+        if (_sources.busy || loading) const LinearProgressIndicator(),
+        if (_sources.error != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Row(
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '공지 모아보기',
-                        style: AppTextStyles.heading1.copyWith(
-                          fontSize: 27,
-                          letterSpacing: -1,
-                          color: const Color(0xFF282F38),
-                        ),
-                      ),
-                      if (desktop) ...[
-                        const SizedBox(height: 8),
-                        const Text(
-                          '학교·학과·장학 공지를 한곳에서 확인해요.',
-                          style: TextStyle(fontSize: 12, color: noticeMuted),
-                        ),
-                      ],
-                    ],
+                  child: Text(
+                    _sources.error!,
+                    style: const TextStyle(color: Colors.red, fontSize: 12),
                   ),
                 ),
-                NotificationBellButton(
-                  backgroundColor: noticeBrand,
-                  icon: SizedBox.square(
-                    dimension: 19,
-                    child: SvgPicture.asset(
-                      'assets/icons/notice/bell.svg',
-                      excludeFromSemantics: true,
-                    ),
+                if (!_sources.ready)
+                  TextButton(
+                    onPressed: _initializeSources,
+                    child: const Text('다시 시도'),
                   ),
-                ),
               ],
             ),
-            const SizedBox(height: 25),
-            if (_sources.busy) const LinearProgressIndicator(),
-            if (_sources.error != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
+          ),
+        TextField(
+          key: const ValueKey('notice-search'),
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          style: const TextStyle(fontSize: 13),
+          decoration: noticeInput('공지 검색').copyWith(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 18,
+              vertical: 15,
+            ),
+          ),
+        ),
+        const SizedBox(height: 17),
+        Row(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        _sources.error!,
-                        style: const TextStyle(color: Colors.red, fontSize: 12),
-                      ),
-                    ),
-                    if (!_sources.ready)
-                      TextButton(
-                        onPressed: _sources.initialize,
-                        child: const Text('다시 시도'),
+                    for (final source in _filters)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: ActionChip(
+                          key: ValueKey('notice-filter:${source.id}'),
+                          onPressed: () =>
+                              setState(() => _selected = source.id),
+                          label: Text(
+                            source.name,
+                            style: TextStyle(
+                              fontSize: desktop ? 13 : 12,
+                              fontWeight: FontWeight.w600,
+                              color: _selected == source.id
+                                  ? Colors.white
+                                  : const Color(0xFF282F38),
+                            ),
+                          ),
+                          backgroundColor: _selected == source.id
+                              ? Color(source.color)
+                              : Colors.white,
+                          surfaceTintColor: Colors.transparent,
+                          shape: const StadiumBorder(),
+                          side: BorderSide(
+                            color: _selected == source.id
+                                ? Color(source.color)
+                                : noticeBorder,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 8,
+                          ),
+                        ),
                       ),
                   ],
                 ),
               ),
-            TextField(
-              key: const ValueKey('notice-search'),
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 13),
-              decoration: noticeInput('공지 검색').copyWith(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 15,
-                ),
-              ),
             ),
-            const SizedBox(height: 17),
-            Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final source in _sources.sources)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 5),
-                            child: ActionChip(
-                              key: ValueKey('notice-filter:${source.id}'),
-                              onPressed: () =>
-                                  setState(() => _selected = source.id),
-                              label: Text(
-                                source.name,
-                                style: TextStyle(
-                                  fontSize: desktop ? 13 : 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: selected == source.id
-                                      ? Colors.white
-                                      : const Color(0xFF282F38),
-                                ),
-                              ),
-                              backgroundColor: selected == source.id
-                                  ? Color(source.color)
-                                  : Colors.white,
-                              surfaceTintColor: Colors.transparent,
-                              shape: const StadiumBorder(),
-                              side: BorderSide(
-                                color: selected == source.id
-                                    ? Color(source.color)
-                                    : noticeBorder,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 8,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 7),
-                _action(
-                  '공지 페이지 추가',
-                  const Text(
-                    '＋',
-                    style: TextStyle(fontSize: 24, color: noticeBrand),
-                  ),
-                  _addSource,
-                ),
-                const SizedBox(width: 5),
-                _action(
-                  '수집처 설정',
-                  SizedBox.square(
-                    dimension: 19,
-                    child: SvgPicture.asset(
-                      'assets/icons/notice/settings.svg',
-                      excludeFromSemantics: true,
-                    ),
-                  ),
-                  () => showDialog<void>(
-                    context: context,
-                    builder: (_) => NoticeSourceManager(sources: _sources),
-                  ),
-                ),
-              ],
+            const SizedBox(width: 7),
+            _action(
+              '공지 페이지 추가',
+              const Text(
+                '＋',
+                style: TextStyle(fontSize: 24, color: noticeBrand),
+              ),
+              _addSource,
             ),
-            const SizedBox(height: 17),
-            if (notices.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 32),
-                child: Text(
-                  '표시할 공지가 없어요.',
-                  style: TextStyle(fontSize: 13, color: noticeMuted),
+            const SizedBox(width: 5),
+            _action(
+              '수집처 설정',
+              SizedBox.square(
+                dimension: 19,
+                child: SvgPicture.asset(
+                  'assets/icons/notice/settings.svg',
+                  excludeFromSemantics: true,
                 ),
               ),
-            for (final notice in notices)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _NoticeCard(
-                  notice: notice,
-                  color: Color(
-                    _sources.sources
-                        .firstWhere((s) => s.id == notice.sourceId)
-                        .color,
-                  ),
-                ),
-              ),
+              _manageSources,
+            ),
           ],
         ),
-      );
+        const SizedBox(height: 17),
+        if (message != null)
+          Row(
+            children: [
+              Expanded(child: Text(message)),
+              if (canRetry)
+                TextButton(onPressed: _retry, child: const Text('다시 시도')),
+            ],
+          ),
+        if (!loading && message == null && notices.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 32),
+            child: Text(
+              searching ? '표시할 공지가 없어요.' : '최근 한 달 공지가 없어요.',
+              style: const TextStyle(fontSize: 13, color: noticeMuted),
+            ),
+          ),
+        for (final notice in notices)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _NoticeCard(
+              notice: notice,
+              color: Color(
+                _filters.firstWhere((s) => s.id == notice.sourceId).color,
+              ),
+              badge: _sources.customBoards
+                  .where((board) => board.id == notice.sourceId)
+                  .firstOrNull
+                  ?.name,
+            ),
+          ),
+      ],
+    ),
+  );
 
   Widget _action(String tooltip, Widget icon, VoidCallback onPressed) =>
       Container(
@@ -292,18 +498,11 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
       );
 }
 
-class _NoticeItem {
-  const _NoticeItem(this.sourceId, this.badge, this.title, this.meta);
-  final String sourceId;
-  final String badge;
-  final String title;
-  final String meta;
-}
-
 class _NoticeCard extends StatelessWidget {
-  const _NoticeCard({required this.notice, required this.color});
-  final _NoticeItem notice;
+  const _NoticeCard({required this.notice, required this.color, this.badge});
+  final NoticeItem notice;
   final Color color;
+  final String? badge;
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
@@ -323,7 +522,7 @@ class _NoticeCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(5),
           ),
           child: Text(
-            notice.badge,
+            badge ?? notice.badge,
             style: TextStyle(
               fontSize: 11,
               height: 1.1,
@@ -344,7 +543,7 @@ class _NoticeCard extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          notice.meta,
+          [badge ?? notice.badge, ?notice.publishedOn].join(' · '),
           style: const TextStyle(fontSize: 12, height: 1.6, color: noticeMuted),
         ),
       ],

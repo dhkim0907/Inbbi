@@ -317,7 +317,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
   List<Widget> _buildSettingsContent(LearningProfile? profile, bool loading) {
     final department = profile?.department ?? '소속 미확인';
-    final grade = profile?.grade;
     return [
       Container(
         width: double.infinity,
@@ -367,7 +366,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (!loading) ...[
                     const SizedBox(height: 2),
                     Text(
-                      '$department · ${grade == null ? '학년 미확인' : '${grade}학년'}',
+                      department,
                       style: const TextStyle(fontSize: 13, color: _metaColor),
                     ),
                   ],

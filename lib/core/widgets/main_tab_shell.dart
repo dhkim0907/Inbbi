@@ -78,7 +78,7 @@ class _MainTabShellState extends State<MainTabShell> {
         children: [
           const HomeDashboardPage(),
           const CalendarPage(),
-          const NoticeFeedPage(),
+          NoticeFeedPage(active: _index == 2),
           CourseManagementPage(active: _index == 3),
           const SettingsPage(),
           const NotificationPage(),
