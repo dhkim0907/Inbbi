@@ -31,11 +31,13 @@ class NoticeSource {
     this.url = '',
     this.builtIn = false,
     this.enabled = true,
-    this.rowSelector = '.sample-row',
-    this.titleSelector = 'a',
-    this.linkSelector = 'a',
-    this.dateSelector = 'time',
+    this.rowSelector = '',
+    this.titleSelector = '',
+    this.linkSelector = '',
+    this.dateSelector = '',
   });
+
+  static const legacySampleRow = '.sample-row';
 
   final String id;
   final String name;
@@ -97,12 +99,20 @@ class NoticeSource {
   );
 }
 
-/// Figma 예시 게시판의 로컬 설정만 관리한다. 외부 사이트를 수집하지 않는다.
+/// 공지 카테고리와 게시판별 수집 설정을 브라우저에 보관한다.
 class NoticeSources extends ChangeNotifier {
   NoticeSources(this.storage);
   final NoticeSourceStorage storage;
   List<NoticeSource> _sources = List.of(defaults);
   List<NoticeSource> get sources => List.unmodifiable(_sources);
+  Iterable<NoticeSource> get customBoards => _sources.where(
+    (source) =>
+        !source.builtIn &&
+        !defaults.any(
+          (example) => example.id == source.id && example.url == source.url,
+        ),
+  );
+
   bool ready = false;
   bool busy = false;
   String? error;

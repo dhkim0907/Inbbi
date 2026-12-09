@@ -21,13 +21,48 @@ class _Storage implements NotificationStorage {
   Future<void> save(String value) async {}
 }
 
-NoticeFeedApi _noticeApi() => NoticeFeedApi(
+NoticeFeedApi _noticeApi({bool Function()? customUnavailable}) => NoticeFeedApi(
   Uri.parse('https://inbbi.test/'),
+  clock: () => DateTime.utc(2026, 12, 9),
   client: MockClient((request) async {
-    expect(request.url.path, '/api/v1/notices/public');
-    final source = request.url.queryParameters['source'];
+    if (request.url.path == '/api/v1/notices/custom') {
+      expect(request.method, 'POST');
+      final input = jsonDecode(request.body) as Map<String, dynamic>;
+      final unavailable = customUnavailable?.call() == true;
+      final status = input['url'] == 'https://example.com/unlisted'
+          ? 'unsupported_site'
+          : unavailable
+          ? 'unavailable'
+          : 'ready';
+      return http.Response(
+        jsonEncode({
+          'status': status,
+          'items': [
+            if (status == 'ready')
+              {
+                'title': '게시판에서 읽은 실제 형식의 공지',
+                'url': 'https://example.com/articles/1',
+                'publishedOn': '2026-12-09',
+              },
+          ],
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+    final courseNotice = request.url.path == '/api/v1/course-notices';
+    if (courseNotice) {
+      expect(request.headers['Authorization'], 'Bearer test-token');
+    } else {
+      expect(request.url.path, '/api/v1/notices/public');
+    }
+    final source = courseNotice
+        ? 'course'
+        : request.url.queryParameters['source'];
     final titles = switch (source) {
       'school' => ['공식 학사일정 안내'],
+      'iclass' => ['I-Class 공개 게시글'],
+      'course' => ['수강 강의 게시글'],
       'scholarship' => ['공식 장학금 신청 안내'],
       'learning_center' => ['교수학습개발센터 공지'],
       _ => <String>[],
@@ -53,6 +88,80 @@ NoticeFeedApi _noticeApi() => NoticeFeedApi(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReviewFonts);
+  test('공개 공지와 강의 공지를 같은 I-Class 분류로 가져온다', () async {
+    final feed = await _noticeApi().fetch(accessToken: 'test-token');
+    final items = feed.items.where((item) => item.sourceId == 'iclass');
+    expect(
+      items.map((item) => item.title),
+      unorderedEquals(['I-Class 공개 게시글', '수강 강의 게시글']),
+    );
+    expect(items.map((item) => item.badge), everyElement('I-Class'));
+  });
+
+  test('한국 날짜 기준 한 달 경계와 월말을 계산한다', () {
+    // 한국 날짜로는 3월 31일이고, 전월은 2월 28일까지다.
+    final window = NoticeDateWindow(DateTime.utc(2026, 3, 30, 15));
+    bool includes(String? date) => window.includes(
+      NoticeItem(
+        sourceId: 'school',
+        badge: '학교',
+        title: '테스트 공지',
+        url: 'https://www.inha.ac.kr/notice',
+        publishedOn: date,
+      ),
+    );
+    expect(includes('2026-02-28'), isTrue);
+    expect(includes('2026-03-31'), isTrue);
+    for (final date in ['2026-02-27', '2026-04-01', '2026-02-30', null]) {
+      expect(includes(date), isFalse, reason: '$date');
+    }
+  });
+
+  test('오래되거나 날짜가 없는 항목은 공식·추가 게시판에서 제외한다', () async {
+    final api = NoticeFeedApi(
+      Uri.parse('https://inbbi.test/'),
+      clock: () => DateTime.utc(2026, 12, 9),
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'status': 'ready',
+            'items': [
+              for (final (index, date) in [
+                '2026-11-08',
+                '2026-11-09',
+                '2026-12-09',
+                '2026-12-10',
+                null,
+              ].indexed)
+                {
+                  'title': '테스트 공지 $index',
+                  'url': 'https://www.inha.ac.kr/notice/$index',
+                  'publishedOn': date,
+                },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+    final official = await api.fetch(accessToken: 'test-token');
+    final custom = await api.fetchCustom(
+      const NoticeSource(
+        id: 'custom:test',
+        name: '테스트 게시판',
+        color: 0xFF3674BF,
+        url: 'https://www.inha.ac.kr/notice',
+      ),
+    );
+    for (final items in [official.items, custom.items]) {
+      expect(items.map((item) => item.publishedOn), [
+        '2026-12-09',
+        '2026-11-09',
+      ]);
+    }
+  });
+
   for (final width in [390.0, 839.0, 840.0, 1207.0]) {
     testWidgets('공지 검색·분류·빈 목록·복귀 및 긴 검색어 너비 $width', (tester) async {
       tester.view.physicalSize = Size(width, 1000);
@@ -84,9 +193,16 @@ void main() {
       if ([390.0, 1207.0].contains(width)) {
         await captureReview(tester, boundary, 'notice-${width.toInt()}');
       }
+      expect(
+        tester
+            .widgetList<ActionChip>(find.byType(ActionChip))
+            .map((chip) => (chip.label as Text).data),
+        ['전체', '학교', '장학', 'I-Class'],
+      );
       await tester.tap(find.byKey(const ValueKey('notice-filter:school')));
       await tester.pumpAndSettle();
       expect(find.text('교수학습개발센터 공지'), findsOneWidget);
+      expect(find.text('I-Class 공개 게시글'), findsNothing);
       expect(find.text('공식 장학금 신청 안내'), findsNothing);
       await tester.enterText(
         find.byKey(const ValueKey('notice-search')),
@@ -105,10 +221,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('notice-filter:all')));
       await tester.pumpAndSettle();
       expect(find.text('공식 장학금 신청 안내'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('notice-filter:iclass')));
+      await tester.pumpAndSettle();
+      expect(find.text('I-Class 공개 게시글'), findsOneWidget);
+      expect(find.text('공식 학사일정 안내'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('수집처 등록 흐름·필수 입력·날짜 생략·저장 및 설정 열기 너비 $width', (tester) async {
+    testWidgets('게시판 미리보기·오류·필터 생성·기존 공지 유지 너비 $width', (tester) async {
       tester.view.physicalSize = Size(width, width == 390 ? 780 : 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -121,6 +241,8 @@ void main() {
       addTearDown(notifications.dispose);
       await notifications.initialize();
       final review = GlobalKey();
+      var customUnavailable = false;
+      var boardRequests = 0;
       await tester.pumpWidget(
         RepaintBoundary(
           key: review,
@@ -129,7 +251,15 @@ void main() {
             child: MaterialApp(
               debugShowCheckedModeBanner: false,
               theme: AppTheme.light,
-              home: NoticeFeedPage(sources: sources, api: _noticeApi()),
+              home: NoticeFeedPage(
+                sources: sources,
+                api: _noticeApi(
+                  customUnavailable: () {
+                    boardRequests++;
+                    return customUnavailable;
+                  },
+                ),
+              ),
             ),
           ),
         ),
@@ -137,53 +267,54 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('공지 페이지 추가'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('CSS 선택자'), findsNothing);
+      expect(find.byType(TextFormField), findsNWidgets(2));
       await captureReview(tester, review, 'notice-register-${width.toInt()}');
-      await tester.tap(find.text('다음'));
+      await tester.tap(find.text('공지 미리보기'));
       await tester.pump();
       expect(find.text('페이지 이름을 입력해 주세요.'), findsOneWidget);
       await tester.enterText(
         find.byKey(const ValueKey('notice-source-name')),
         '테스트 게시판',
       );
-      await tester.enterText(
-        find.byKey(const ValueKey('notice-source-url')),
-        'https://example.com/new',
-      );
-      await tester.tap(find.text('다음'));
+      final url = find.byKey(const ValueKey('notice-source-url'));
+      await tester.enterText(url, 'https://example.com/unlisted');
+      await tester.tap(find.text('공지 미리보기'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('다음'));
-      await tester.pump();
-      expect(find.text('공지 항목 영역, 제목과 링크를 선택해 주세요.'), findsOneWidget);
-      final columns = find.byKey(const ValueKey('notice-location-columns'));
-      expect(columns, width >= 840 ? findsOneWidget : findsNothing);
-      if (width >= 840) {
-        expect(
-          tester.getTopLeft(find.text('공지 항목 영역 * ○')).dx,
-          lessThan(
-            tester
-                .getTopLeft(find.byKey(const ValueKey('notice-sample-row-0')))
-                .dx,
-          ),
-        );
-      }
-      await captureReview(tester, review, 'notice-locations-${width.toInt()}');
-      final row = find.byKey(const ValueKey('notice-sample-row-0'));
-      for (var i = 0; i < 3; i++) {
-        await tester.ensureVisible(row);
-        await tester.tap(row);
-        await tester.pump();
-      }
-      await tester.tap(find.text('다음'));
+      expect(find.text('이 사이트는 아직 수집 대상에 등록되지 않았어요.'), findsOneWidget);
+      expect(storage.value, isNull);
+      await tester.enterText(url, 'https://example.com/new');
+      await tester.tap(find.text('공지 미리보기'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('날짜 없음'), findsNWidgets(3));
+      expect(find.text('실제 공지 미리보기'), findsOneWidget);
+      expect(find.text('게시판에서 읽은 실제 형식의 공지'), findsOneWidget);
       await captureReview(tester, review, 'notice-preview-${width.toInt()}');
       await tester.tap(find.text('설정 저장'));
       await tester.pumpAndSettle();
       expect(sources.sources.last.name, '테스트 게시판');
       expect(sources.sources.last.dateSelector, isEmpty);
       expect(storage.value, isNotNull);
-      expect(find.text('테스트 게시판 · 신입 회원 모집 안내'), findsNothing);
-      expect(find.text('이 수집처의 공지를 자동으로 불러올 수 없어요.'), findsOneWidget);
+      final customChip = find.byKey(
+        ValueKey('notice-filter:${sources.sources.last.id}'),
+      );
+      expect(customChip, findsOneWidget);
+      expect(find.byType(ActionChip), findsNWidgets(5));
+      expect(find.text('게시판에서 읽은 실제 형식의 공지'), findsOneWidget);
+      expect(find.text('공식 학사일정 안내'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('notice-filter:all')));
+      await tester.pumpAndSettle();
+      expect(find.text('공식 학사일정 안내'), findsOneWidget);
+      expect(find.text('게시판에서 읽은 실제 형식의 공지'), findsOneWidget);
+      await tester.ensureVisible(customChip);
+      await tester.tap(customChip);
+      await tester.pumpAndSettle();
+      customUnavailable = true;
+      final requestsBeforeSettings = boardRequests;
+      await tester.tap(find.byTooltip('수집처 설정'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('닫기'));
+      await tester.pumpAndSettle();
+      expect(boardRequests, requestsBeforeSettings);
       await tester.tap(find.byTooltip('수집처 설정'));
       await tester.pumpAndSettle();
       expect(find.text('공지 페이지 설정'), findsOneWidget);
@@ -213,6 +344,26 @@ void main() {
       expect(sources.sources.first.enabled, isFalse);
       expect(find.text('일시정지'), findsOneWidget);
       expect(find.text('수집을 일시정지했어요. 기존 공지는 유지됩니다.'), findsOneWidget);
+      await tester.tap(find.byTooltip('닫기'));
+      await tester.pumpAndSettle();
+      expect(boardRequests, requestsBeforeSettings);
+      expect(find.textContaining('이전에 가져온 공지를 표시해요.'), findsNothing);
+      expect(find.text('게시판에서 읽은 실제 형식의 공지'), findsOneWidget);
+
+      // Pausing keeps cached posts. Resuming triggers just this board's request.
+      for (final enabled in [false, true]) {
+        await tester.tap(find.byTooltip('수집처 설정'));
+        await tester.pumpAndSettle();
+        final board = sources.sources.last;
+        await sources.put(board.copyWith(enabled: enabled));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('닫기'));
+        await tester.pumpAndSettle();
+        expect(boardRequests, requestsBeforeSettings + (enabled ? 1 : 0));
+      }
+      expect(find.textContaining('이전에 가져온 공지를 표시해요.'), findsOneWidget);
+      expect(find.text('게시판에서 읽은 실제 형식의 공지'), findsOneWidget);
+
       expect(tester.takeException(), isNull);
     });
   }

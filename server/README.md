@@ -68,11 +68,15 @@ Flutter 진행률 위젯에 연결할 때 확인된 값만 `progress / 100`으�
 | `GET /api/v1/course-deadlines` | 필요 | `status`, `collectedAt`, `items[{id, courseId, sourceId, kind, title, url, dueAt}]` |
 | `GET /api/v1/notices/public/sources` | 선택 | 공식 공개 공지의 소스 ID·이름·URL |
 | `GET /api/v1/notices/public?source=school` | 선택 | 선택한 공식 목록의 `status`, `collectedAt`, `items[{id, title, url, publishedOn}]` |
+| `POST /api/v1/notices/custom` | 선택 | 추가 공개 게시판의 `url`과 선택적인 `row`·`title`·`link`·`date`를 받아 `status`와 `items`를 반환 |
 | `GET /api/v1/academic-calendar` | 선택 | 공식 월간 학사일정의 `status`, `month`, `fetchedAt`, `sourceUrl`, `items[{id, title, startDate, endDate}]` |
 
 `learning-items.kind`는 `lecture`, `quiz`, `course_notice`, `resource`다. `course_notice`는 강좌 공지 게시판 링크다. 게시글 목록은 `/api/v1/course-notices`에서 사용자 본인의 활성 강좌 범위로 조회한다. `sectionLabel`은 강좌 화면의 주차 또는 섹션 제목이며, `dueAt`은 확인된 마감 시각이다. 확인할 수 없는 값은 `null`이다. `completion`은 `completed`, `incomplete`, `unknown`이며, 미수강 집계에는 `lecture`의 확인된 `incomplete`만 사용한다. 강좌 진행률은 학교 화면의 명시적 수치를 우선 사용하며, 전체 학습 수집이 완료되고 강좌 내 모든 강의의 완료 여부를 확인했을 때는 완료 강의 비율을 사용할 수 있다. `displayName`은 본인 메뉴의 표시 이름을 반환한다.
 
 공개 공지는 학교, 학사, 장학, 미래자동차사업단, 교수학습개발센터와 I-Class(`source=iclass`)의 등록된 게시판을 읽는다. `publishedOn`은 확인된 날짜만 YYYY-MM-DD로 반환한다. 학사일정은 [인하대학교 모바일 학사일정](https://m.inha.ac.kr/timetable/eCalendar.aspx)에 표시된 월의 일정이며 시작일·종료일을 모두 포함한다.
+
+추가 공지 게시판은 기존 공식 공지 호스트와 인하대 인공지능융합연구센터를 지원한다. 다른 공개 게시판은 서버의 `INBBI_NOTICE_HOSTS`에 쉼표로 구분된 정확한 호스트명을 넣는다. HTTPS 기본 포트의 목록 HTML만 읽으며, 리디렉션과 JavaScript 실행은 지원하지 않는다. 자동으로 목록을 찾지 못하면 행·제목·링크의 CSS 선택자를 지정할 수 있다. 날짜는 선택 항목이며, 선택자는 태그·클래스·ID·기본 결합자를 지원한다.
+
 
 마감 API는 사용자별 과제와 학습 스냅샷을 함께 읽어, 확인된 마감 시각을 UTC 마감순으로 반환한다. 대상은 과제·강의·퀴즈이며 제출 또는 완료가 확인된 항목은 제외한다. `id`는 원본 수집 출처·강좌·항목에 기반하며 마감이 바뀌어도 유지된다. `ready`는 두 원본 수집이 완료됐음을 뜻하며 마감 시각이 미확인인 항목은 목록에서 생략한다. `collectedAt`은 사용한 스냅샷 중 가장 이른 수집 시각이다.
 
