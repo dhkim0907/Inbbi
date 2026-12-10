@@ -58,7 +58,10 @@ class TestAuthApi {
       final data = jsonDecode(utf8.decode(response.bodyBytes));
       if (data is Map<String, dynamic>) code = data['code'];
     } on FormatException {
-      return const AuthException('로그인 서버에 연결하지 못했어요.');
+      // 이전 서버 또는 프록시는 JSON 본문 없이 HTTP 상태만 보낼 수 있다.
+    }
+    if (code == null && response.statusCode == 401) {
+      code = 'invalid_credentials';
     }
 
     return AuthException(switch (code) {

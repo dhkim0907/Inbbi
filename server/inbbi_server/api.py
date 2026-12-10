@@ -247,7 +247,8 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         failure = result.status
         if failure not in LOGIN_FAILURE_STATUSES:
             failure = LoginStatus.UNAVAILABLE
-        return login_error(failure.value, LOGIN_FAILURE_STATUSES[failure])
+        legacy_error = LoginStatus.UNAVAILABLE.value if failure == LoginStatus.INDETERMINATE else None
+        return login_error(failure.value, LOGIN_FAILURE_STATUSES[failure], legacy_error=legacy_error)
 
     @app.post("/api/v1/auth/refresh")
     async def refresh(request: Request):

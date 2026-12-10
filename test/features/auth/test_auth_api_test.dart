@@ -262,6 +262,28 @@ void main() {
     });
   }
 
+  for (final legacyBody in ['{"error":"invalid_credentials"}', '']) {
+    test(
+      'code 없는 401을 자격 증명 오류로 처리한다 (${legacyBody.isEmpty ? '빈 본문' : '기존 JSON'})',
+      () async {
+        final api = TestAuthApi(
+          Uri.parse('https://example.test/'),
+          client: MockClient((_) async => http.Response(legacyBody, 401)),
+        );
+        await expectLater(
+          api.login('test-a', 'wrong'),
+          throwsA(
+            isA<AuthException>().having(
+              (e) => e.message,
+              'message',
+              '아이디 또는 비밀번호를 확인해 주세요.',
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   test('앱 재시작 시 저장된 복원 토큰을 교체하고 새 앱 토큰을 사용한다', () async {
     final store = MemoryRefreshTokenStore();
     final api = TestAuthApi(
