@@ -50,10 +50,6 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
   Future<LearningProfile?>? _profile;
   Future<CourseProgress?>? _progress;
 
-  static const List<String> _tabs = ['전체', '과제', '강의', '할일'];
-
-  String _selectedTab = _tabs[0];
-
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -176,42 +172,17 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
             ),
           ),
           const SizedBox(height: 15),
-          Row(
-            children: _tabs.map((tab) {
-              final bool selected = tab == _selectedTab;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () => setState(() => _selectedTab = tab),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected ? _brandColor : Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: selected ? null : Border.all(color: _borderColor),
-                    ),
-                    child: Text(
-                      tab,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: selected ? Colors.white : AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: SingleChildScrollView(
-              child: _taskCards(tasks, category: _selectedTab),
+          const Text(
+            '우선순위 To-Do',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: AppColors.textPrimary,
             ),
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: SingleChildScrollView(child: _taskCards(tasks, columns: 1)),
           ),
           const SizedBox(height: 12),
           Container(
