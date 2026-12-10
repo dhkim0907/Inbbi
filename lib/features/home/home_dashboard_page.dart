@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/base_view.dart';
@@ -13,6 +14,7 @@ import '../calendar/calendar_controller.dart';
 import '../calendar/calendar_event.dart';
 import '../calendar/calendar_event_presentation.dart';
 import '../calendar/calendar_scope.dart';
+import '../course/course_progress_api.dart';
 
 class _HomeTaskItem {
   const _HomeTaskItem({
@@ -31,7 +33,9 @@ class _HomeTaskItem {
 }
 
 class HomeDashboardPage extends StatefulWidget {
-  const HomeDashboardPage({super.key});
+  const HomeDashboardPage({super.key, this.active = true});
+
+  final bool active;
 
   @override
   State<HomeDashboardPage> createState() => _HomeDashboardPageState();
@@ -44,6 +48,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
 
   AuthSessionService? _auth;
   Future<LearningProfile?>? _profile;
+  Future<CourseProgress?>? _progress;
 
   static const List<String> _tabs = ['전체', '과제', '강의', '할일'];
 
@@ -56,21 +61,50 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
     if (identical(auth, _auth)) return;
     _auth = auth;
     _profile = auth?.fetchProfile();
+    _progress = widget.active ? _fetchProgress() : null;
+  }
+
+  @override
+  void didUpdateWidget(HomeDashboardPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _progress = _fetchProgress();
+  }
+
+  Future<CourseProgress?> _fetchProgress() async {
+    final auth = _auth;
+    final baseUrl = auth?.baseUrl;
+    if (auth == null || baseUrl == null) return null;
+    final token = await auth.refreshIfNeeded();
+    if (token == null) return null;
+    return CourseProgressApi(baseUrl).fetch(token);
   }
 
   @override
   Widget build(BuildContext context) {
     final calendar = CalendarScope.of(context);
-    final tasks = _HomeTasks(calendar.events, DateTime.now());
     return FutureBuilder<LearningProfile?>(
       future: _profile,
       builder: (context, snapshot) {
-        final name = snapshot.connectionState == ConnectionState.done
-            ? snapshot.data?.givenName
+        final profile = snapshot.connectionState == ConnectionState.done
+            ? snapshot.data
             : null;
-        return BaseView(
-          mobileBuilder: (context) => _buildMobileBody(name, tasks),
-          desktopBuilder: (context) => _buildDesktopBody(name, calendar, tasks),
+        return FutureBuilder<CourseProgress?>(
+          future: _progress,
+          builder: (context, progress) {
+            final tasks = _HomeTasks(
+              calendar.events,
+              DateTime.now(),
+              progress.connectionState == ConnectionState.done
+                  ? progress.data
+                  : null,
+            );
+            return BaseView(
+              mobileBuilder: (context) =>
+                  _buildMobileBody(profile?.givenName, tasks),
+              desktopBuilder: (context) =>
+                  _buildDesktopBody(profile?.displayName, calendar, tasks),
+            );
+          },
         );
       },
     );
@@ -224,6 +258,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                     ),
                   ),
                 ),
+                _OverallProgressDetails(progress: tasks.progress),
               ],
             ),
           ),
@@ -299,6 +334,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
           ),
           const SizedBox(height: 28),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: _StatCard(
@@ -313,6 +349,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                   label: '이번 주 진행률',
                   value: tasks.progressLabel,
                   valueColor: const Color(0xFF16A34A),
+                  details: _OverallProgressDetails(progress: tasks.progress),
                 ),
               ),
               const SizedBox(width: 20),
@@ -389,17 +426,16 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
 }
 
 class _HomeTasks {
-  _HomeTasks(List<CalendarEvent> events, this.now)
+  _HomeTasks(List<CalendarEvent> events, this.now, this.progress)
     : items = events
-          .where(
-            (event) =>
-                const {'할일', '과제', '강의'}.contains(event.category) &&
-                !event.id.startsWith('sample:'),
-          )
+          .where((event) => const {'할일', '과제', '강의'}.contains(event.category))
           .toList();
 
   final List<CalendarEvent> items;
   final DateTime now;
+  final CourseProgress? progress;
+
+  double? get weeklyProgress => progress?.weeklyRatio;
 
   Iterable<CalendarEvent> get pending =>
       items.where((event) => !event.isCompleted);
@@ -409,24 +445,7 @@ class _HomeTasks {
   int get lecturesToday =>
       _today.where((event) => event.category == '강의').length;
 
-  double? get weeklyProgress {
-    final monday = DateTime(now.year, now.month, now.day - now.weekday + 1);
-    final nextMonday = DateTime(monday.year, monday.month, monday.day + 7);
-    final week = items.where((event) {
-      final due = _dueDate(event);
-      // I-Class 마감 API는 완료된 항목을 제외하므로 완료율에 포함할 수 없다.
-      return event.source != CalendarSource.courseDeadline &&
-          !due.isBefore(monday) &&
-          due.isBefore(nextMonday);
-    });
-    if (week.isEmpty) return null;
-    return week.where((event) => event.isCompleted).length / week.length;
-  }
-
-  String get progressLabel {
-    final progress = weeklyProgress;
-    return progress == null ? '—' : '${(progress * 100).round()}%';
-  }
+  String get progressLabel => _percentageLabel(weeklyProgress);
 
   DateTime _dueDate(CalendarEvent event) {
     if (event.source == CalendarSource.courseDeadline)
@@ -436,16 +455,52 @@ class _HomeTasks {
   }
 }
 
+String _percentageLabel(double? ratio) =>
+    ratio == null ? '—' : '${(ratio * 100).round()}%';
+
+class _OverallProgressDetails extends StatelessWidget {
+  const _OverallProgressDetails({required this.progress});
+
+  final CourseProgress? progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: DefaultTextStyle(
+        style: const TextStyle(
+          fontSize: 13,
+          color: _HomeDashboardPageState._metaColor,
+        ),
+        child: Wrap(
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            Text(
+              '전체 강의 이수율 ${_percentageLabel(progress?.overallLectureRatio)}',
+            ),
+            Text(
+              '전체 과제 제출률 ${_percentageLabel(progress?.overallAssignmentRatio)}',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _StatCard extends StatelessWidget {
   const _StatCard({
     required this.label,
     required this.value,
     required this.valueColor,
+    this.details,
   });
 
   final String label;
   final String value;
   final Color valueColor;
+  final Widget? details;
 
   @override
   Widget build(BuildContext context) {
@@ -476,6 +531,7 @@ class _StatCard extends StatelessWidget {
               color: valueColor,
             ),
           ),
+          if (details != null) details!,
         ],
       ),
     );

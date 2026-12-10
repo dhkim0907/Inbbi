@@ -1,9 +1,12 @@
 import 'dart:async';
+
 import '../../features/notification/realtime/realtime_scope.dart';
 import '../../features/notification/push/push_scope.dart';
 import '../../features/notification/push/push_service.dart';
 import '../../features/notification/notification_scope.dart';
+
 import 'package:flutter/material.dart';
+
 import '../../features/calendar/calendar_page.dart';
 import '../../features/course/course_management_page.dart';
 import '../../features/home/home_dashboard_page.dart';
@@ -76,11 +79,11 @@ class _MainTabShellState extends State<MainTabShell> {
       child: IndexedStack(
         index: _index,
         children: [
-          const HomeDashboardPage(),
+          HomeDashboardPage(active: _index == 0),
           const CalendarPage(),
           NoticeFeedPage(active: _index == 2),
           CourseManagementPage(active: _index == 3),
-          const SettingsPage(),
+          SettingsPage(active: _index == 4),
           const NotificationPage(),
         ],
       ),

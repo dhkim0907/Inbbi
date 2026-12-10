@@ -105,13 +105,8 @@ class NoticeSources extends ChangeNotifier {
   final NoticeSourceStorage storage;
   List<NoticeSource> _sources = List.of(defaults);
   List<NoticeSource> get sources => List.unmodifiable(_sources);
-  Iterable<NoticeSource> get customBoards => _sources.where(
-    (source) =>
-        !source.builtIn &&
-        !defaults.any(
-          (example) => example.id == source.id && example.url == source.url,
-        ),
-  );
+  Iterable<NoticeSource> get customBoards =>
+      _sources.where((source) => !source.builtIn);
 
   bool ready = false;
   bool busy = false;
@@ -132,36 +127,24 @@ class NoticeSources extends ChangeNotifier {
     NoticeSource(id: 'all', name: '전체', color: 0xFF3674BF, builtIn: true),
     NoticeSource(id: 'school', name: '학교', color: 0xFF3674BF, builtIn: true),
     NoticeSource(
-      id: 'department',
-      name: '학과',
-      color: 0xFF25966C,
-      builtIn: true,
-    ),
-    NoticeSource(
       id: 'scholarship',
       name: '장학',
       color: 0xFFB58320,
       builtIn: true,
     ),
     NoticeSource(
-      id: 'club',
-      name: '동아리',
-      color: 0xFF15939E,
-      url: 'https://example.com/clubs/notices',
-    ),
-    NoticeSource(
-      id: 'career',
-      name: '취업지원',
-      color: 0xFFC26496,
-      url: 'https://example.com/career/notices',
-    ),
-    NoticeSource(
-      id: 'global',
-      name: '국제교류',
+      id: 'iclass',
+      name: 'I-Class',
       color: 0xFF7560C5,
-      url: 'https://example.com/global/notices',
+      builtIn: true,
     ),
   ];
+
+  static const _legacySampleUrls = {
+    'club': 'https://example.com/clubs/notices',
+    'career': 'https://example.com/career/notices',
+    'global': 'https://example.com/global/notices',
+  };
 
   void _emit() {
     if (!_disposed) notifyListeners();
@@ -179,15 +162,17 @@ class NoticeSources extends ChangeNotifier {
         if (value['version'] != 1) throw const FormatException();
         final loaded = (value['sources'] as List)
             .map((v) => NoticeSource.fromJson(v as Map<String, dynamic>))
+            .where(
+              (s) => s.builtIn
+                  ? s.id != 'department'
+                  : _legacySampleUrls[s.id] != s.url,
+            )
             .toList();
         final builtIns = defaults
             .where((s) => s.builtIn)
             .map((s) => s.id)
             .toSet();
         if (loaded.map((s) => s.id).toSet().length != loaded.length ||
-            !builtIns.every(
-              (id) => loaded.any((s) => s.id == id && s.builtIn),
-            ) ||
             loaded.any(
               (s) =>
                   s.name.trim().isEmpty ||
@@ -198,7 +183,11 @@ class NoticeSources extends ChangeNotifier {
             )) {
           throw const FormatException();
         }
-        _sources = loaded;
+        final byId = {for (final source in loaded) source.id: source};
+        _sources = [
+          for (final source in defaults) byId[source.id] ?? source,
+          ...loaded.where((source) => !source.builtIn),
+        ];
       }
       ready = true;
       error = null;

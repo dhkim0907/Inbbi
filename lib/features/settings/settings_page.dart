@@ -12,10 +12,11 @@ import '../auth/learning_profile.dart';
 import '../calendar/calendar_scope.dart';
 import '../notification/push/push_scope.dart';
 import '../notification/realtime/realtime_scope.dart';
-import 'data_collection_settings_card.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.active = true});
+
+  final bool active;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -46,6 +47,7 @@ class _SettingsPageState extends State<SettingsPage> {
     required String offLabel,
     VoidCallback? onTap,
     Widget? trailing,
+    Color linkedColor = _linkedColor,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -76,7 +78,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: linked ? _linkedColor : _brandColor,
+                      color: linked ? linkedColor : _brandColor,
                     ),
                   );
               if (trailing != null && constraints.maxWidth < 440) {
@@ -135,6 +137,26 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _handleGoogleCalendarTap() async {
     final calendar = CalendarScope.of(context);
     if (calendar.serverLinked || calendar.googleAccount != null) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Google Calendar 연동 해제'),
+          content: const Text('Google Calendar 연동을 해제할까요?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('취소'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: TextButton.styleFrom(foregroundColor: AppColors.error),
+              child: const Text('해제'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+
       if (calendar.serverLinked) {
         try {
           await calendar.disconnectGoogleFromServer();
@@ -196,7 +218,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final auth = AuthScope.maybeOf(context);
     if (identical(auth, _auth)) return;
     _auth = auth;
-    _profile = auth?.fetchProfile();
+    _profile = widget.active ? auth?.fetchProfile() : null;
+  }
+
+  @override
+  void didUpdateWidget(SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _profile = _auth?.fetchProfile();
   }
 
   @override
@@ -237,7 +265,11 @@ class _SettingsPageState extends State<SettingsPage> {
             style: TextStyle(fontSize: 14, color: _metaColor),
           ),
           const SizedBox(height: 20),
-          ..._buildSettingsContent(profile, loading),
+          ..._buildSettingsContent(
+            profile,
+            loading,
+            avatarName: profile?.givenName,
+          ),
         ],
       ),
     );
@@ -306,7 +338,11 @@ class _SettingsPageState extends State<SettingsPage> {
               constraints: const BoxConstraints(maxWidth: 640),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: _buildSettingsContent(profile, loading),
+                children: _buildSettingsContent(
+                  profile,
+                  loading,
+                  avatarName: profile?.displayName,
+                ),
               ),
             ),
           ],
@@ -315,8 +351,17 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  List<Widget> _buildSettingsContent(LearningProfile? profile, bool loading) {
-    final department = profile?.department ?? '소속 미확인';
+  List<Widget> _buildSettingsContent(
+    LearningProfile? profile,
+    bool loading, {
+    required String? avatarName,
+  }) {
+    final department = profile?.department;
+    final grade = profile?.grade;
+    final affiliation = [
+      if (department != null) department,
+      if (grade != null) '${grade}학년',
+    ].join(' · ');
     return [
       Container(
         width: double.infinity,
@@ -340,7 +385,7 @@ class _SettingsPageState extends State<SettingsPage> {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
-                  profile?.givenName ?? '—',
+                  avatarName ?? '—',
                   maxLines: 1,
                   style: const TextStyle(
                     fontSize: 14,
@@ -366,7 +411,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (!loading) ...[
                     const SizedBox(height: 2),
                     Text(
-                      department,
+                      affiliation.isEmpty ? '소속 미확인' : affiliation,
                       style: const TextStyle(fontSize: 13, color: _metaColor),
                     ),
                   ],
@@ -416,7 +461,7 @@ class _SettingsPageState extends State<SettingsPage> {
           } else if (needsAuthorization) {
             action = TextButton(
               onPressed: calendar.authorizeGoogle,
-              child: const Text('일정 권한 허용'),
+              child: const Text('일정·할 일 권한 허용'),
             );
           } else if (!linked && kIsWeb && calendar.googleAuth.configured) {
             action = TextButton(
@@ -427,7 +472,8 @@ class _SettingsPageState extends State<SettingsPage> {
           return _buildStatusRow(
             label: 'Google Calendar 연동',
             linked: linked,
-            onLabel: '연동됨 · 눌러서 해제',
+            onLabel: '해제',
+            linkedColor: AppColors.error,
             offLabel: calendar.googleAuth.configured ? '눌러서 연결' : 'OAuth 설정 필요',
             onTap:
                 linked || (!kIsWeb && !needsServerLink && !needsAuthorization)
@@ -476,8 +522,7 @@ class _SettingsPageState extends State<SettingsPage> {
         onTap: () =>
             setState(() => _dueDateAlertEnabled = !_dueDateAlertEnabled),
       ),
-      const DataCollectionSettingsCard(),
-      _buildActionRow(label: '자동 로그인 해제', onTap: _handleAutoLoginReset),
+      _buildActionRow(label: '로그인 해제', onTap: _handleAutoLoginReset),
     ];
   }
 }

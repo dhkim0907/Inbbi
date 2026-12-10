@@ -9,7 +9,7 @@
 | 영역 | 현재 구성 |
 |---|---|
 | 홈·강의 | 대시보드와 강의 관리 화면 |
-| 캘린더 | 월별 조회, 날짜 선택, 일정·할일 추가, 상세 조회·수정·삭제, 개발용 샘플 일정 |
+| 캘린더 | 월별 조회, 날짜 선택, 일정·할일 추가, 상세 조회·수정·삭제 |
 | Google 캘린더 | 기본 캘린더 조회·쓰기, 계정 연결·해제, 앱 서버 연결용 클라이언트 |
 | 공지 | 공지 피드 화면과 수집처 설정 UI |
 | 앱 내부 알림 | 목록·필터·읽음 처리·배지, 로컬 저장, 이벤트 ID·버전 기반 중복 처리 |
@@ -39,12 +39,6 @@ flutter pub get
 flutter run -d chrome
 ```
 
-기본 디버그 실행에는 `[샘플]` 제목의 캘린더 일정이 표시됩니다. 샘플은 서버나 Google에 저장되지 않으며 앱 재실행 시 초기화됩니다. 샘플을 숨기려면 다음과 같이 실행합니다.
-
-```sh
-flutter run -d chrome --dart-define=CALENDAR_SAMPLE_DATA=false
-```
-
 서버 주소가 없으면 로그인 버튼으로 서버 인증 없이 앱에 진입합니다. 실제 서버 일정과 인증 기능을 확인하려면 테스트 서버 설정이 필요합니다. Firebase 설정이 없어도 앱은 실행되며 외부 알림 스위치는 비활성화됩니다.
 
 다른 실행 대상은 `flutter devices`로 확인합니다.
@@ -64,7 +58,6 @@ flutter run -d chrome --web-port 8080 \
 | `CALENDAR_API_URL` | 인증·캘린더 앱 서버의 기본 URL. HTTPS를 사용하고 경로를 `/`로 끝냅니다. 디버그에서는 localhost·127.0.0.1의 HTTP도 허용합니다. |
 | `GOOGLE_WEB_CLIENT_ID` | Google 웹 OAuth 클라이언트 ID |
 | `GOOGLE_IOS_CLIENT_ID` | iOS용 Google OAuth 클라이언트 ID |
-| `CALENDAR_SAMPLE_DATA` | 디버그 샘플 일정 표시 여부. 기본값은 `true`이며 릴리스·프로파일에는 샘플이 포함되지 않습니다. |
 
 Google 연결은 설정 화면에서 시작합니다. Google Cloud의 Calendar API, OAuth 동의 화면·테스트 사용자, 웹 승인 원본 또는 플랫폼별 앱 설정을 준비해야 합니다. 위 웹 실행 예시에서는 `http://localhost:8080`을 승인 원본에 맞춰 등록합니다.
 
@@ -171,7 +164,7 @@ flutter build ios
 - [저장소 기여 지침](AGENTS.md): 작업 범위, 코드 스타일, UI 보존, 검증 기준
 - [하네스 엔지니어링](docs/harness_engineering.md): 작업 절차와 기능별 코드·검증 지도
 - [작업 템플릿](docs/tasks/TEMPLATE.md): 여러 단계 작업의 범위·완료 조건·결과 기록
-- [캘린더 개발](docs/calendar_development.md): 샘플 일정, OAuth 설정, 일정 API 계약
+- [캘린더 개발](docs/calendar_development.md): OAuth 설정, 일정 API 계약
 - [캘린더 연동 계획](docs/calendar_integration_plan.md)
 - [RHEL 테스트 서버 계획](docs/rhel_calendar_test_server_plan.md)
 - [앱 내부 알림](docs/in_app_notifications.md): 목록·읽음·저장 정책

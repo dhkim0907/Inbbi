@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:inbbi/features/notice_feed/notice_sources.dart';
 
@@ -51,6 +53,17 @@ void main() {
     final sources = NoticeSources(MemoryNoticeStorage());
     addTearDown(sources.dispose);
     await sources.initialize();
+    expect(
+      await sources.put(
+        const NoticeSource(
+          id: 'existing',
+          name: '기존 게시판',
+          color: 0xFF3674BF,
+          url: 'https://example.com/notices',
+        ),
+      ),
+      true,
+    );
     for (final source in [
       const NoticeSource(
         id: 'test',
@@ -62,7 +75,7 @@ void main() {
         id: 'test',
         name: '중복 URL',
         color: 0xFF3674BF,
-        url: 'https://example.com/clubs/notices',
+        url: 'https://example.com/notices',
       ),
       const NoticeSource(
         id: 'test',
@@ -73,7 +86,7 @@ void main() {
     ]) {
       expect(await sources.put(source), false);
     }
-    expect(sources.sources, hasLength(7));
+    expect(sources.sources, hasLength(5));
   });
 
   test('저장 실패 시 기존 설정을 유지하고 재시도한다', () async {
@@ -97,12 +110,65 @@ void main() {
     addTearDown(sources.dispose);
     await sources.initialize();
     expect(await sources.remove('school'), false);
-    expect(await sources.remove('club'), true);
+    expect(
+      await sources.put(
+        const NoticeSource(
+          id: 'custom',
+          name: '추가 게시판',
+          color: 0xFF3674BF,
+          url: 'https://example.com/notices',
+        ),
+      ),
+      true,
+    );
+    expect(await sources.remove('custom'), true);
     final restored = NoticeSources(storage);
     addTearDown(restored.dispose);
     await restored.initialize();
-    expect(restored.sources.any((s) => s.id == 'club'), false);
+    expect(restored.sources.any((s) => s.id == 'custom'), false);
     expect(restored.sources.any((s) => s.id == 'school'), true);
+  });
+
+  test('이전 설정에서 샘플을 걷어내고 저장한 수집처를 복원한다', () async {
+    final storage = MemoryNoticeStorage()
+      ..value = jsonEncode({
+        'version': 1,
+        'sources': [
+          for (final source in NoticeSources.defaults)
+            if (source.id != 'iclass')
+              (source.id == 'school' ? source.copyWith(enabled: false) : source)
+                  .toJson(),
+          const NoticeSource(
+            id: 'department',
+            name: '학과',
+            color: 0xFF3674BF,
+            builtIn: true,
+          ).toJson(),
+          const NoticeSource(
+            id: 'club',
+            name: '동아리',
+            color: 0xFF3674BF,
+            url: 'https://example.com/clubs/notices',
+          ).toJson(),
+          const NoticeSource(
+            id: 'career',
+            name: '직접 등록한 취업 게시판',
+            color: 0xFF3674BF,
+            url: 'https://example.org/notices',
+          ).toJson(),
+        ],
+      });
+    final sources = NoticeSources(storage);
+    addTearDown(sources.dispose);
+    await sources.initialize();
+    expect(sources.sources.map((source) => source.id), [
+      'all',
+      'school',
+      'scholarship',
+      'iclass',
+      'career',
+    ]);
+    expect(sources.sources[1].enabled, isFalse);
   });
 
   test('손상된 저장값은 덮어쓰지 않고 재읽기를 허용한다', () async {

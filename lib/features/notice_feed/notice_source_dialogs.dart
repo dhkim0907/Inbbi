@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/layout/app_breakpoints.dart';
@@ -52,9 +53,8 @@ class NoticePanel extends StatelessWidget {
     final mobile = narrow && !compact;
     return Theme(
       data: Theme.of(context).copyWith(
-        colorScheme: Theme.of(
-          context,
-        ).colorScheme.copyWith(primary: noticeBrand),
+        colorScheme: Theme.of(context).colorScheme
+            .copyWith(primary: noticeBrand),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
             shape: RoundedRectangleBorder(
@@ -70,9 +70,8 @@ class NoticePanel extends StatelessWidget {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(8),
             ),
-            textStyle: Theme.of(
-              context,
-            ).textTheme.labelLarge?.copyWith(fontSize: 11),
+            textStyle: Theme.of(context).textTheme.labelLarge
+                ?.copyWith(fontSize: 11),
           ),
         ),
       ),
@@ -574,7 +573,13 @@ class _NoticeSourceEditorState extends State<NoticeSourceEditor> {
 }
 
 class NoticeSourceManager extends StatelessWidget {
-  const NoticeSourceManager({super.key, required this.sources, this.api});
+  const NoticeSourceManager({
+    super.key,
+    required this.sources,
+    required this.visibleCustomIds,
+    this.api,
+  });
+  final ValueListenable<Set<String>> visibleCustomIds;
   final NoticeSources sources;
   final NoticeFeedApi? api;
 
@@ -637,9 +642,8 @@ class NoticeSourceManager extends StatelessWidget {
                 : () => _delete(context, source),
             style: TextButton.styleFrom(
               foregroundColor: const Color(0xFFCF6467),
-              textStyle: Theme.of(
-                context,
-              ).textTheme.labelLarge?.copyWith(fontSize: 11),
+              textStyle: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(fontSize: 11),
             ),
             child: const Text('삭제'),
           ),
@@ -738,7 +742,7 @@ class NoticeSourceManager extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
-    animation: sources,
+    animation: Listenable.merge([sources, visibleCustomIds]),
     builder: (context, _) => NoticePanel(
       title: '공지 페이지 설정',
       subtitle: '수정할 페이지를 선택해주세요.',
@@ -760,7 +764,9 @@ class NoticeSourceManager extends StatelessWidget {
               ),
             ),
             for (final source in sources.sources.where(
-              (s) => s.builtIn == builtIn,
+              (s) => builtIn
+                  ? s.builtIn && s.id != 'all'
+                  : !s.builtIn && visibleCustomIds.value.contains(s.id),
             )) ...[
               _sourceRow(context, source),
               const Divider(height: 24, color: noticeBorder),

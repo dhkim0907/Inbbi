@@ -89,7 +89,9 @@ class AuthApiTests(unittest.TestCase):
         self.assertIn("Max-Age=0", response.headers["set-cookie"])
 
     def test_origin_csrf_and_web_native_separation(self):
-        self.assertEqual(self.login(headers={"Origin": "https://evil.example"}).status_code, 403)
+        response = self.login(headers={"Origin": "https://evil.example"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"error": "forbidden", "code": "forbidden"})
         self.assertEqual(self.provider.calls, [])
         for route in ("refresh", "logout"):
             path = "/api/v1/auth/" + route
@@ -113,12 +115,13 @@ class AuthApiTests(unittest.TestCase):
             LoginStatus.UNAVAILABLE: 503, LoginStatus.INDETERMINATE: 503,
             LoginStatus.INVALID_INPUT: 400, LoginStatus.BUSY: 429,
         }
-        for status, code in expected.items():
+        for status, http_status in expected.items():
             with self.subTest(status=status):
                 provider, store = Provider(status), Store()
                 client = TestClient(create_app(provider, store, ApiSettings()))
                 response = client.post("/api/v1/auth/login", json={"loginId": "StudentA", "password": "fixture-password"})
-                self.assertEqual(response.status_code, code)
+                self.assertEqual(response.status_code, http_status)
+                self.assertEqual(response.json(), {"error": status.value, "code": status.value})
                 self.assertEqual(store.calls, [])
                 self.assertNotIn("fixture-password", response.text)
         self.provider.status = LoginStatus.AUTHENTICATED
@@ -132,7 +135,7 @@ class AuthApiTests(unittest.TestCase):
         for value in cases:
             response = self.client.post("/api/v1/auth/login", json=value)
             self.assertEqual(response.status_code, 400)
-            self.assertEqual(response.json(), {"error": "invalid_input"})
+            self.assertEqual(response.json(), {"error": "invalid_input", "code": "invalid_input"})
         response = self.client.post("/api/v1/auth/login", content=b'{"password":"fixture-password"', headers={"Content-Type": "application/json"})
         self.assertEqual(response.status_code, 400)
         self.assertNotIn("fixture-password", response.text)
@@ -144,6 +147,7 @@ class AuthApiTests(unittest.TestCase):
             self.assertEqual(client.post("/api/v1/auth/login", json={"loginId": account, "password": "fixture-password"}).status_code, 200)
         response = client.post("/api/v1/auth/login", json={"loginId": "c", "password": "fixture-password"})
         self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json(), {"error": "busy", "code": "busy"})
         self.assertIn("retry-after", response.headers)
         self.assertEqual(len(self.provider.calls), 2)
 
@@ -159,12 +163,12 @@ class AuthApiTests(unittest.TestCase):
         self.provider.status = RuntimeError("fixture-password fixture-refresh database-secret")
         response = self.login()
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {"error": "unavailable"})
+        self.assertEqual(response.json(), {"error": "unavailable", "code": "unavailable"})
         self.provider.status = LoginStatus.LOGIN_CONFIRMED
         def failing_issue(account):
             raise RuntimeError("fixture-password database-secret")
         self.store.issue = failing_issue
-        self.assertEqual(self.login().json(), {"error": "unavailable"})
+        self.assertEqual(self.login().json(), {"error": "unavailable", "code": "unavailable"})
 
     def test_lifespan_injection(self):
         events = []

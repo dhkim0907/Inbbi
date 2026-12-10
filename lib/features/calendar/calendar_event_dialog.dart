@@ -197,7 +197,7 @@ class _CalendarEventDialogState extends State<CalendarEventDialog> {
         _saving = false;
         _error = switch (error) {
           GoogleTasksException(failure: GoogleTasksFailure.authorization) =>
-            '설정에서 Google 캘린더를 연결하고 같은 계정으로 할일 권한을 허용해 주세요.',
+            '마이 탭에서 Google Calendar를 다시 연결하고 할 일 권한을 허용해 주세요.',
           GoogleTasksException(failure: GoogleTasksFailure.permission) =>
             'Google 할일에 저장할 권한이 없어요. Google Tasks API 설정을 확인해 주세요.',
           GoogleCalendarAuthRequired() =>

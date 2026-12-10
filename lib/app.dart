@@ -28,7 +28,6 @@ import 'features/calendar/google_calendar_auth.dart';
 import 'features/calendar/google_tasks_service.dart';
 import 'features/calendar/google_calendar_server_link.dart';
 import 'features/calendar/calendar_event_writer.dart';
-import 'features/calendar/calendar_sample_events.dart';
 
 Uri? _appApiBaseUrl(String value) {
   final uri = Uri.tryParse(value);
@@ -81,8 +80,8 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
     _calendarSession = CalendarSession();
     _calendarAuth = GoogleSignInCalendarAuth();
     _googleTasks = HttpGoogleTasksService(
-      authorize: _calendarAuth.authorizeTasks,
-      authorizeSilently: () => _calendarAuth.authorizeTasks(interactive: false),
+      authorize: _calendarAuth.tasksAccessToken,
+      authorizeSilently: _calendarAuth.tasksAccessToken,
     );
     const calendarApiUrl = String.fromEnvironment('CALENDAR_API_URL');
     final calendarBaseUrl = _appApiBaseUrl(calendarApiUrl);
@@ -116,18 +115,11 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
     );
     _calendar = CalendarController(
       fetchCourseDeadlines: appCalendarApi.fetchCourseDeadlines,
-      sampleEvents:
-          kDebugMode &&
-              const bool.fromEnvironment(
-                'CALENDAR_SAMPLE_DATA',
-                defaultValue: true,
-              )
-          ? (month) => calendarSampleEvents(month)
-          : null,
       appApi: appCalendarApi,
       session: _calendarSession,
       googleAuth: _calendarAuth,
       googleTasks: _googleTasks,
+      onGoogleLinked: _notifyGoogleLinked,
       googleApi: HttpGoogleCalendarApi(),
       appWriter: HttpAppCalendarEventWriter(baseUrl: calendarBaseUrl),
       appOnlyWriter: HttpAppCalendarEventWriter(
@@ -136,10 +128,11 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
       ),
       googleWriter: HttpGoogleCalendarEventWriter(),
       serverLink:
-          const bool.fromEnvironment(
-            'GOOGLE_CALENDAR_SERVER_LINK',
-            defaultValue: true,
-          )
+          !kIsWeb &&
+              const bool.fromEnvironment(
+                'GOOGLE_CALENDAR_SERVER_LINK',
+                defaultValue: true,
+              )
           ? HttpGoogleCalendarServerLink(
               baseUrl: calendarBaseUrl,
               session: _calendarSession,
@@ -188,6 +181,29 @@ class _InbbiAppState extends State<InbbiApp> with WidgetsBindingObserver {
       });
     });
     unawaited(_push.initialize());
+  }
+
+  void _notifyGoogleLinked() {
+    const title = 'Google Calendar 연동 완료';
+    final now = DateTime.now();
+    unawaited(
+      _notifications.receive(
+        AppNotification(
+          id: 'google-calendar-linked-${now.microsecondsSinceEpoch}',
+          title: title,
+          body: '캘린더 탭에서 Google 일정을 확인할 수 있어요.',
+          kind: NotificationKind.other,
+          eventType: 'schedule.google_linked',
+          createdAt: now,
+        ),
+      ),
+    );
+    final context = _navigatorKey.currentContext;
+    if (context != null) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text(title)));
+    }
   }
 
   @override

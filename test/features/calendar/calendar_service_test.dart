@@ -6,6 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+// The in-memory platform is only used by this widget test.
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:inbbi/features/calendar/app_calendar_api.dart';
 import 'package:inbbi/features/calendar/calendar_controller.dart';
 import 'package:inbbi/features/calendar/calendar_event.dart';
@@ -14,7 +19,6 @@ import 'package:inbbi/features/calendar/calendar_event_draft.dart';
 import 'package:inbbi/features/calendar/calendar_event_writer.dart';
 import 'package:inbbi/features/calendar/calendar_page.dart';
 import 'package:inbbi/features/calendar/calendar_scope.dart';
-import 'package:inbbi/features/calendar/calendar_sample_events.dart';
 import 'package:inbbi/features/settings/settings_page.dart';
 import 'package:inbbi/features/home/home_dashboard_page.dart';
 import 'package:inbbi/core/widgets/month_calendar_grid.dart';
@@ -174,20 +178,46 @@ class _OneClickAuth extends _Auth {
 }
 
 void main() {
+  setUp(() {
+    final preferences = SharedPreferencesAsyncPlatform.instance;
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    addTearDown(() => SharedPreferencesAsyncPlatform.instance = preferences);
+  });
+
   for (final width in [390.0, 840.0, 1280.0]) {
-    testWidgets('종류별 샘플 일정 표시와 새로고침 너비 $width', (tester) async {
+    testWidgets('서버 일정 표시와 월 이동 너비 $width', (tester) async {
       tester.view.physicalSize = Size(width, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final today = DateTime.now();
+      final api = _AppApi()
+        ..events = [
+          CalendarEvent(
+            id: 'lecture',
+            source: CalendarSource.appServer,
+            title: '자료구조 강의',
+            category: '강의',
+            start: DateTime(today.year, today.month, today.day, 9),
+            end: DateTime(today.year, today.month, today.day, 10),
+            allDay: false,
+          ),
+          CalendarEvent(
+            id: 'project',
+            source: CalendarSource.appServer,
+            title: '프로젝트 일정',
+            category: '일정',
+            start: DateTime.utc(today.year, today.month + 1, 0),
+            end: DateTime.utc(today.year, today.month + 1, 2),
+            allDay: true,
+          ),
+        ];
       final controller = CalendarController(
-        appApi: _AppApi(),
+        appApi: api,
         session: CalendarSession(),
         googleAuth: _Auth(),
         googleApi: _GoogleApi(),
-        sampleEvents: (month) =>
-            calendarSampleEvents(month, referenceDate: today),
       );
       addTearDown(controller.dispose);
       final notifications = NotificationService(_NotificationStorage());
@@ -195,7 +225,7 @@ void main() {
       await notifications.initialize();
       await controller.initialize();
       await controller.refresh();
-      expect(controller.events, hasLength(10));
+      expect(controller.events, hasLength(2));
       await tester.pumpWidget(
         NotificationScope(
           service: notifications,
@@ -206,7 +236,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('[샘플] 자료구조 강의'), findsWidgets);
+      expect(find.text('자료구조 강의'), findsWidgets);
       expect(find.byKey(const ValueKey('calendar-empty-state')), findsNothing);
       final bars = find.byWidgetPredicate(
         (widget) =>
@@ -241,7 +271,7 @@ void main() {
       expect(tester.takeException(), isNull);
       await controller.setMonth(DateTime(today.year, today.month + 1));
       await controller.refresh();
-      expect(controller.events, hasLength(10));
+      expect(controller.events.single.id, 'project');
       expect(
         controller.events.every(
           (event) => event.overlapsMonth(controller.month),
@@ -1081,6 +1111,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('Google 연결 직후 일정을 조회하고 완료를 한 번 알린다', () async {
+    final auth = _Auth();
+    final google = _GoogleApi();
+    var linkNotices = 0;
+    final controller = CalendarController(
+      onGoogleLinked: () => linkNotices++,
+      appApi: _AppApi(),
+      session: CalendarSession(),
+      googleAuth: auth,
+      googleApi: google,
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    auth.account = const GoogleCalendarAccount('id', 'test@example.com');
+
+    await controller.connectGoogle();
+
+    expect(google.lastToken, 'test-token');
+    expect(controller.googleAuthorizationRequired, false);
+    expect(linkNotices, 1);
+    await controller.refreshGoogle();
+    expect(linkNotices, 1);
+  });
+
   for (final width in [430.0, 840.0]) {
     testWidgets('Google 설정 연결 행 너비 $width', (tester) async {
       tester.view.physicalSize = Size(width, 900);
@@ -1129,7 +1183,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final session = CalendarSession()..setToken('app-session');
       final link = _ServerLink();
+      var linkNotices = 0;
       final controller = CalendarController(
+        onGoogleLinked: () => linkNotices++,
         appApi: _AppApi(),
         session: session,
         googleAuth: _Auth()
@@ -1151,11 +1207,33 @@ void main() {
           ),
         ),
       );
+      expect(linkNotices, 0);
       expect(find.text('Google 연결 계속'), findsOneWidget);
       await tester.tap(find.text('Google 연결 계속'));
       await tester.pumpAndSettle();
       expect(link.receivedCode, 'test-server-code');
       expect(controller.serverLinked, true);
+      expect(linkNotices, 1);
+
+      final unlink = find.text('해제');
+      await tester.ensureVisible(unlink);
+      await tester.tap(unlink);
+      await tester.pumpAndSettle();
+      expect(find.text('Google Calendar 연동을 해제할까요?'), findsOneWidget);
+      expect(link.disconnected, false);
+
+      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+      expect(controller.serverLinked, true);
+      expect(link.disconnected, false);
+
+      await tester.tap(unlink);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, '해제'));
+      await tester.pumpAndSettle();
+      expect(link.disconnected, true);
+      expect(controller.serverLinked, false);
+      expect(controller.googleAccount, isNull);
       expect(tester.takeException(), isNull);
     });
   }
@@ -1184,8 +1262,8 @@ void main() {
         ),
       ),
     );
-    expect(find.text('일정 권한 허용'), findsOneWidget);
-    await tester.tap(find.text('일정 권한 허용'));
+    expect(find.text('일정·할 일 권한 허용'), findsOneWidget);
+    await tester.tap(find.text('일정·할 일 권한 허용'));
     await tester.pumpAndSettle();
     expect(google.lastToken, 'newly-authorized-token');
     expect(controller.googleAuthorizationRequired, false);

@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+
+import 'course_progress_api.dart';
 
 class Course {
   const Course({required this.title, required this.progress});
@@ -22,6 +25,38 @@ class CourseApi {
   final Uri baseUrl;
 
   Future<CourseList> fetch(String token) async {
+    final (body, progress) = await (
+      _fetchList(token),
+      _fetchProgress(token),
+    ).wait;
+    final courses = (body['items'] as List<dynamic>)
+        .map((item) {
+          final cumulativePercent = item['progress'];
+          final cumulativeRatio =
+              cumulativePercent is num &&
+                  cumulativePercent >= 0 &&
+                  cumulativePercent <= 100
+              ? cumulativePercent / 100
+              : null;
+          return Course(
+            title: item['title'] as String,
+            progress:
+                progress?.weeklyLecturesByCourse[item['id']] ?? cumulativeRatio,
+          );
+        })
+        .toList(growable: false);
+    return CourseList(body['status'] as String, courses);
+  }
+
+  Future<CourseProgress?> _fetchProgress(String token) async {
+    try {
+      return await CourseProgressApi(baseUrl).fetch(token);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchList(String token) async {
     final response = await http
         .get(
           baseUrl.resolve('api/v1/courses'),
@@ -31,20 +66,6 @@ class CourseApi {
     if (response.statusCode != 200) {
       throw StateError('Courses HTTP ${response.statusCode}');
     }
-    final body =
-        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-    final courses = (body['items'] as List<dynamic>)
-        .map((item) {
-          final title = item['title'] as String;
-          final progress = item['progress'] as num?;
-          return Course(
-            title: title,
-            progress: progress != null && progress >= 0 && progress <= 100
-                ? progress / 100
-                : null,
-          );
-        })
-        .toList(growable: false);
-    return CourseList(body['status'] as String, courses);
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
   }
 }

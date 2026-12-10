@@ -128,6 +128,10 @@ class GoogleSignInCalendarAuth implements GoogleCalendarAuth {
     final account = await _google.authenticate(
       scopeHint: _googleIntegrationScopes,
     );
+    final client = account.authorizationClient;
+    if (await client.authorizationForScopes(_googleIntegrationScopes) == null) {
+      await client.authorizeScopes(_googleIntegrationScopes);
+    }
     _account = account;
     return GoogleCalendarAccount(account.id, account.email);
   }
@@ -140,15 +144,16 @@ class GoogleSignInCalendarAuth implements GoogleCalendarAuth {
     final client = kIsWeb
         ? _google.authorizationClient
         : account!.authorizationClient;
+    final scopes = interactive
+        ? [..._googleIntegrationScopes, if (kIsWeb) _googleEmailScope]
+        : [calendarEventsScope];
     final authorization =
-        await client.authorizationForScopes([calendarEventsScope]) ??
-        (interactive
-            ? await client.authorizeScopes([calendarEventsScope])
-            : null);
+        await client.authorizationForScopes(scopes) ??
+        (interactive ? await client.authorizeScopes(scopes) : null);
     return authorization?.accessToken;
   }
 
-  Future<String?> authorizeTasks({bool interactive = true}) async {
+  Future<String?> tasksAccessToken() async {
     final account = _account;
     final webAccount = _webAccount;
     if (kIsWeb ? webAccount == null : account == null) return null;
@@ -158,9 +163,7 @@ class GoogleSignInCalendarAuth implements GoogleCalendarAuth {
     final scopes = [_googleTasksScope, if (kIsWeb) _googleEmailScope];
     final GoogleSignInClientAuthorization? authorization;
     try {
-      authorization =
-          await client.authorizationForScopes(scopes) ??
-          (interactive ? await client.authorizeScopes(scopes) : null);
+      authorization = await client.authorizationForScopes(scopes);
     } on GoogleSignInException {
       return null;
     }
