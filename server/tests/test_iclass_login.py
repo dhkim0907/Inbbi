@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import AsyncMock, Mock
 
 from server.inbbi_server.iclass_login import IClassLogin, LoginResult, LoginStatus
 
@@ -20,6 +21,12 @@ class FakePage:
 
     async def evaluate(self, expression):
         return True
+
+    async def route(self, url, handler):
+        self.route_handler = handler
+
+    async def unroute(self, url, handler):
+        self.route_handler = None
 
 
 class FakeContext:
@@ -46,6 +53,38 @@ class FakeBrowser:
 
 
 class IClassLoginTest(unittest.IsolatedAsyncioTestCase):
+    async def test_rejection_in_login_redirect_is_distinguished_from_generic_failure(self):
+        message = "아이디 또는 패스워드가 잘못 입력되었습니다."
+
+        class RedirectPage(FakePage):
+            main_frame = object()
+
+            async def click(self, selector):
+                await self.route_handler(self.redirect)
+
+        for text, expected in ((message, LoginStatus.INVALID_CREDENTIALS),
+                               ("로그인 서비스 점검 중", LoginStatus.INDETERMINATE)):
+            with self.subTest(text=text):
+                page = RedirectPage()
+                response = Mock(status=302, headers={"content-type": "text/html; charset=utf-8"})
+                response.text = AsyncMock(return_value=(
+                    '<form action="https://learn.inha.ac.kr/login/index.php">'
+                    f'<p class="error_message text-danger" title="{text}">{text}</p></form>'
+                ))
+                response.dispose = AsyncMock()
+                initial = Mock(status=303, headers={"location": "https://learn.inha.ac.kr/login.php"}, dispose=AsyncMock())
+                page.request = Mock(get=AsyncMock(return_value=response))
+                request = Mock(method="POST", frame=page.main_frame)
+                request.is_navigation_request.return_value = True
+                page.redirect = Mock(request=request, fetch=AsyncMock(return_value=initial), fulfill=AsyncMock())
+                result = await IClassLogin(FakeBrowser(page)).login("fixture-user", "fixture-pass")
+                self.assertEqual(result.status, expected)
+                self.assertIsNone(page.route_handler)
+                if expected == LoginStatus.INVALID_CREDENTIALS:
+                    page.redirect.fulfill.assert_awaited_once_with(status=200, body="")
+                else:
+                    page.redirect.fulfill.assert_awaited_once_with(response=response, headers=response.headers)
+
     async def test_default_never_assumes_success(self):
         browser = FakeBrowser()
         result = await IClassLogin(browser).login("fixture-user", "fixture-pass")

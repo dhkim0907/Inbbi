@@ -80,6 +80,12 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LoginPage:
+    async def route(self, url, handler):
+        pass
+
+    async def unroute(self, url, handler):
+        pass
+
     url = "https://learn.inha.ac.kr/login.php"
 
     async def goto(self, url, **kwargs):

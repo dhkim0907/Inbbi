@@ -211,6 +211,18 @@ python -m venv .venv
 | GET `/api/v1/auth/me` | Bearer로 불투명 앱 userId 확인 |
 | GET `/healthz` | 상태 확인 |
 
+`POST /api/v1/auth/login`의 실패 응답에는 기존 `error`와 클라이언트 분기용 `code`가 함께 들어간다. 예를 들어 계정 정보가 맞지 않으면 HTTP `401`과 `{"error":"invalid_credentials","code":"invalid_credentials"}`를 반환한다.
+
+| HTTP | `code` | 의미 |
+|---|---|---|
+| 400 | `invalid_input` | 요청 형식 또는 입력이 유효하지 않음 |
+| 401 | `invalid_credentials` | 학교 계정 또는 비밀번호 불일치 |
+| 403 | `forbidden` | 허용되지 않은 요청 출처 |
+| 409 | `additional_auth_required` | I-Class에서 추가 인증 요구 |
+| 429 | `busy` | 요청 제한 또는 인증 처리 중 |
+| 503 | `indeterminate` | I-Class 로그인 성공·실패를 확정하지 못함. 기존 `error`는 `unavailable` |
+| 503 | `unavailable` | 인증 서비스 또는 세션 처리 이용 불가 |
+
 인증에 성공한 exact I-Class 입력 아이디를 HMAC-SHA256 앱 사용자 키로 연결한다. 원시 아이디·비밀번호·학교 세션은 저장하지 않는다. 학교 내부 숫자 ID를 확보한 것은 아니다. 계정 별칭·대소문자·학교 계정 재할당 정책은 별도 확인해야 한다. identityKey 교체는 사용자 매핑을 바꾸므로 보관·복구가 필요하다.
 
 access는 15분, refresh는 최초 로그인부터 7일이다. 일회용 refresh 회전·재사용 시 family 폐기·로그아웃을 제공하고 DB에는 토큰 SHA256만 저장한다. 이전 access는 정상 회전 후 자신의 만료까지 유지되며 로그아웃·재사용 감지 시 모두 거절된다. 초기 테이블은 create_all이므로 스키마 변경 마이그레이션과 만료 레코드 정리는 운영 전에 준비한다.

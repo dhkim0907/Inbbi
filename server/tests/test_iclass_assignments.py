@@ -20,6 +20,12 @@ def index_url(course_id):
 
 
 class AssignmentPage:
+    async def route(self, url, handler):
+        pass
+
+    async def unroute(self, url, handler):
+        pass
+
     def __init__(self, snapshots, redirect=None):
         self.url = DASHBOARD_URL
         self.snapshots = iter(snapshots)

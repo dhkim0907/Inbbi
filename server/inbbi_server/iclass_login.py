@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, replace
-
 from enum import Enum
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Awaitable, Callable, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from .iclass_assignments import AssignmentBatch
 from .iclass_course_pages import trace
@@ -20,6 +21,29 @@ if TYPE_CHECKING:
 
 
 LOGIN_URL = "https://learn.inha.ac.kr/login.php"
+_LOGIN_ACTION = "https://learn.inha.ac.kr/login/index.php"
+_LOGIN_RETURN = re.compile(r"^https://learn\.inha\.ac\.kr/login\.php(?:\?[^#]*)?$")
+_REJECTED_CREDENTIALS = "아이디 또는 패스워드가 잘못 입력되었습니다."
+
+
+class _LoginRejection(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.login_form = False
+        self.rejected = False
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "form":
+            self.login_form = attrs.get("action") == _LOGIN_ACTION
+        elif self.login_form and tag == "p":
+            classes = (attrs.get("class") or "").split()
+            if "error_message" in classes and "text-danger" in classes:
+                self.rejected |= attrs.get("title") == _REJECTED_CREDENTIALS
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.login_form = False
 
 
 class LoginStatus(str, Enum):
@@ -69,6 +93,8 @@ class Page(Protocol):
     async def fill(self, selector: str, value: str): ...
     async def click(self, selector: str): ...
     async def evaluate(self, expression: str): ...
+    async def route(self, url, handler): ...
+    async def unroute(self, url, handler): ...
 
 
 class Context(Protocol):
@@ -212,7 +238,9 @@ class IClassLogin:
                     return LoginResult(LoginStatus.INDETERMINATE)
                 await page.fill("#input-username", login_id)
                 await page.fill("#input-password", password)
-                await page.click('input[name="loginbutton"][type="submit"]')
+                rejected = await self._submit(page)
+                if rejected:
+                    return LoginResult(LoginStatus.INVALID_CREDENTIALS)
                 result = await self._probe(page)
                 if result.status in (LoginStatus.AUTHENTICATED, LoginStatus.LOGIN_CONFIRMED):
                     if not self._trusted_origin(page.url):
@@ -235,6 +263,48 @@ class IClassLogin:
         finally:
             if context is not None:
                 await self._close_context(context)
+
+    async def _submit(self, page):
+        rejected = False
+
+        async def read_login_response(route):
+            nonlocal rejected
+            request = route.request
+            if (request.method != "POST" or not request.is_navigation_request()
+                    or request.frame != page.main_frame):
+                await route.continue_()
+                return
+            # I-Class can send the credential error in the HTML of a redirect.
+            response = await route.fetch(max_redirects=0, timeout=self._timeout * 1000)
+            returned = None
+            try:
+                location = urljoin(_LOGIN_ACTION, response.headers.get("location", ""))
+                if response.status != 303 or not _LOGIN_RETURN.fullmatch(location):
+                    await route.fulfill(response=response)
+                    return
+                returned = await page.request.get(location, max_redirects=0, timeout=self._timeout * 1000)
+                parser = _LoginRejection()
+                if returned.status in (200, 302) and returned.headers.get("content-type", "").startswith("text/html"):
+                    parser.feed(await returned.text())
+                if parser.rejected:
+                    rejected = True
+                    await route.fulfill(status=200, body="")
+                else:
+                    headers = dict(returned.headers)
+                    if "location" in headers:
+                        headers["location"] = urljoin(location, headers["location"])
+                    await route.fulfill(response=returned, headers=headers)
+            finally:
+                if returned is not None:
+                    await returned.dispose()
+                await response.dispose()
+
+        await page.route(_LOGIN_ACTION, read_login_response)
+        try:
+            await page.click('input[name="loginbutton"][type="submit"]')
+        finally:
+            await page.unroute(_LOGIN_ACTION, read_login_response)
+        return rejected
 
     @staticmethod
     async def _close_context(context):
