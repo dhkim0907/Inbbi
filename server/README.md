@@ -293,3 +293,17 @@ python -m unittest discover -s server/tests -p "test_*.py" -v
 Windows에서 Chromium 설치가 불가능하고 Edge가 설치돼 있다면 로컬 개발에만 `.venv/Scripts/python.exe -m server.inbbi_server.main --browser-channel msedge`를 사용할 수 있다. 운영 컨테이너는 버전이 일치하는 번들 Chromium을 사용한다.
 
 실제 PostgreSQL 통합 검사는 배포 안내의 별도 테스트 DB를 준비한 다음 `INBBI_TEST_POSTGRES_CONFIG`에 비밀 설정 파일 경로를 지정하고 `bash tool/verify.sh server-postgres`로 실행한다. 환경을 지정하지 않은 일반 검사에서 PostgreSQL 검사는 skip으로 구분된다.
+
+
+## 브라우저 캐시와 I-Class 수집 결과 동기화
+
+로그인 후 앱 Bearer로 `GET /api/v1/iclass/sync-manifest`를 호출한다. 과거 주차가 필요하면 `weekStart=YYYY-MM-DD`(한국시간 월요일)를 전달한다. 응답의 `cacheScope`는 계정별 캐시 키이며 `resources`에는 강좌, 과제, 학습 항목, 학과 프로필, 강좌 공지, 마감, 진행률 각각의 `path`, `revision`, `status`, `collectedAt`이 들어간다.
+
+저장된 매니페스트 본문이 있으면 앞서 받은 `ETag`를 `If-None-Match`로 보낼 수 있다. HTTP `304`는 매니페스트 본문이 그대로라는 뜻이며, 이전 본문을 재사용한다. HTTP `200`이면 새 본문과 `ETag`를 함께 저장한다. 본문을 잃었으면 조건 헤더 없이 조회한다. `401`이면 해당 계정 캐시를 폐기한다.
+
+1. 브라우저 저장소의 항목을 `cacheScope`와 `path`로 구분한다.
+2. 저장된 본문이 있고 버전이 같으면 데이터 API를 다시 호출하지 않는다. 표시용 `collectedAt`은 매니페스트의 값으로 갱신한다. 수집 시각만 갱신된 경우 버전은 유지된다.
+3. 본문이 없거나 버전이 다르면 반환된 `path`를 호출한다. 새 응답 본문과 실제 `X-IClass-Revision` 헤더를 함께 저장한다. 본문 조회 전에 수집 결과가 바뀔 수 있으므로 매니페스트에서 읽은 버전을 새 본문에 붙이지 않는다.
+4. 로그아웃, 세션 폐기, 계정 전환 때 해당 캐시를 지우고 인증 없이 캐시 데이터를 표시하지 않는다. 서버 응답은 `Cache-Control: no-store`를 사용한다.
+
+수집 원본은 기존 사용자별 `iclass_course_snapshots` 테이블에 저장된다. 운영 PostgreSQL과 로컬 SQLite에서 마이그레이션 `0002`를 사용한다. 마감과 진행률은 원본에서 계산하며, 매니페스트 호출은 재수집을 시작하지 않는다. 학과 프로필을 포함한 원본 수집은 기존 로그인 흐름에서 처리된다.

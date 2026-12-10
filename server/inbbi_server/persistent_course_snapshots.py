@@ -149,6 +149,9 @@ class PersistentCourseSnapshotStore:
     def get_course_progress(self, user_id, *, week_start=None):
         return self._read(user_id, lambda store, uid: store.get_course_progress(uid, week_start=week_start))
 
+    def get_sync_resources(self, user_id, *, week_start=None):
+        return self._read(user_id, lambda store, uid: store.get_sync_resources(uid, week_start=week_start))
+
     def cleanup_expired(self):
         with self._transaction(write=True) as connection:
             return connection.execute(delete(self._table).where(
