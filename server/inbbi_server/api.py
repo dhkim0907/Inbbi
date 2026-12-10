@@ -16,6 +16,9 @@ from starlette.concurrency import run_in_threadpool
 
 from .course_progress import project_progress
 from .course_snapshots import CourseSnapshotStore
+from .course_sync import (
+    build_manifest, cache_scope, manifest_etag, manifest_is_current, resource_path, resource_revision,
+)
 from .iclass_login import LoginStatus
 from .sessions import InvalidSession
 
@@ -113,7 +116,8 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         allow_origins=list(settings.allowed_origins),
         allow_credentials=True,
         allow_methods=list(settings.allowed_methods),
-        allow_headers=["Content-Type", "Authorization"],
+        allow_headers=["Content-Type", "Authorization", "If-None-Match"],
+        expose_headers=["ETag", "X-IClass-Revision"],
     )
     limiter = LoginLimiter(settings.login_limit, settings.login_window)
 
@@ -287,69 +291,93 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
         except InvalidSession:
             return error("invalid_credentials", 401)
 
-    async def collection_response(request: Request, getter, *, empty=None):
+    async def collection_response(request: Request, getter, *, resource, empty=None):
         try:
             user = await authenticate_bearer(request)
         except InvalidSession:
             return error("invalid_credentials", 401)
         if getter is None:
-            return empty() if empty else {"status": "not_collected", "collectedAt": None, "items": []}
-        return await run_in_threadpool(getter, user)
+            payload = empty() if empty else {"status": "not_collected", "collectedAt": None, "items": []}
+        else:
+            payload = await run_in_threadpool(getter, user)
+        revision = resource_revision(cache_scope(user), resource_path(resource, payload), payload)
+        return JSONResponse(payload, headers={"X-IClass-Revision": revision})
 
     @app.get("/api/v1/courses")
     async def courses(request: Request):
-        return await collection_response(request, course_snapshots.get if course_snapshots else None)
+        return await collection_response(request, course_snapshots.get if course_snapshots else None, resource="courses")
 
     @app.get("/api/v1/assignments")
     async def assignments(request: Request):
         return await collection_response(
-            request, course_snapshots.get_assignments if course_snapshots else None,
+            request, course_snapshots.get_assignments if course_snapshots else None, resource="assignments",
         )
 
     @app.get("/api/v1/learning-items")
     async def learning_items(request: Request):
         return await collection_response(
-            request, course_snapshots.get_learning_items if course_snapshots else None,
+            request, course_snapshots.get_learning_items if course_snapshots else None, resource="learning-items",
         )
 
     @app.get("/api/v1/learning-profile")
     async def learning_profile(request: Request):
-        try:
-            user = await authenticate_bearer(request)
-        except InvalidSession:
-            return error("invalid_credentials", 401)
-        if course_snapshots is None:
-            return {"status": "not_collected", "collectedAt": None, "displayName": None,
-                    "department": None, "grade": None}
-        return await run_in_threadpool(course_snapshots.get_profile, user)
+        return await collection_response(
+            request, course_snapshots.get_profile if course_snapshots else None, resource="learning-profile",
+            empty=lambda: {"status": "not_collected", "collectedAt": None, "displayName": None,
+                           "department": None, "grade": None},
+        )
 
     @app.get("/api/v1/course-notices")
     async def course_notices(request: Request):
         return await collection_response(
-            request, course_snapshots.get_course_notices if course_snapshots else None,
+            request, course_snapshots.get_course_notices if course_snapshots else None, resource="course-notices",
         )
 
     @app.get("/api/v1/course-deadlines")
     async def course_deadlines(request: Request):
         return await collection_response(
-            request, course_snapshots.get_course_deadlines if course_snapshots else None,
+            request, course_snapshots.get_course_deadlines if course_snapshots else None, resource="course-deadlines",
         )
+
+    def requested_week(request):
+        raw = request.query_params.get("weekStart")
+        if raw is None:
+            return None
+        try:
+            week = date.fromisoformat(raw)
+        except ValueError:
+            raise InputError() from None
+        if raw != week.isoformat() or week.weekday() != 0 or week > date.max - timedelta(days=7):
+            raise InputError()
+        return week
 
     @app.get("/api/v1/course-progress")
     async def course_progress(request: Request):
-        raw_week = request.query_params.get("weekStart")
-        week_start = None
-        if raw_week is not None:
-            try:
-                week_start = date.fromisoformat(raw_week)
-                if (raw_week != week_start.isoformat() or week_start.weekday() != 0
-                        or week_start > date.max - timedelta(days=7)):
-                    return error("invalid_input", 400)
-            except ValueError:
-                return error("invalid_input", 400)
+        try:
+            week_start = requested_week(request)
+        except InputError:
+            return error("invalid_input", 400)
         return await collection_response(
             request, partial(course_snapshots.get_course_progress, week_start=week_start) if course_snapshots else None,
-            empty=partial(project_progress, week_start=week_start),
+            resource="course-progress", empty=partial(project_progress, week_start=week_start),
         )
+
+    @app.get("/api/v1/iclass/sync-manifest")
+    async def iclass_sync_manifest(request: Request):
+        try:
+            user = await authenticate_bearer(request)
+        except InvalidSession:
+            return error("invalid_credentials", 401)
+        try:
+            week_start = requested_week(request)
+        except InputError:
+            return error("invalid_input", 400)
+        source = course_snapshots if course_snapshots is not None else CourseSnapshotStore()
+        manifest = await run_in_threadpool(build_manifest, source, user, week_start=week_start)
+        etag = manifest_etag(manifest)
+        headers = {"ETag": etag, "Vary": "Authorization"}
+        if manifest_is_current(request.headers.getlist("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        return JSONResponse(manifest, headers=headers)
 
     return app

@@ -1,6 +1,8 @@
 """앱 세션과 수강 데이터 API의 사용자 격리 및 오래된 결과 처리."""
 
+from datetime import UTC, datetime
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -55,6 +57,71 @@ class CourseApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(path).status_code, 401)
         self.client.post("/api/v1/auth/logout", json={"refreshToken": first["refreshToken"]})
         self.assertEqual(self.client.get(path, headers=first_headers).status_code, 401)
+
+    def test_sync_manifest_compares_payloads_and_is_account_scoped(self):
+        path = "/api/v1/iclass/sync-manifest?weekStart=2026-09-28"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        tokens = self._login("test-a").json()
+        headers = {"Authorization": f"Bearer {tokens['accessToken']}", "Origin": WEB_ORIGIN}
+        first = self.client.get(path, headers=headers)
+        self.assertEqual(first.headers["cache-control"], "no-store")
+        first = first.json()
+        self.assertEqual(len(first["resources"]), 7)
+        for resource in first["resources"].values():
+            response = self.client.get(resource["path"], headers=headers)
+            self.assertEqual(response.headers["x-iclass-revision"], resource["revision"])
+            self.assertIn("x-iclass-revision", response.headers["access-control-expose-headers"].lower())
+
+        self.now += 10
+        with patch("server.inbbi_server.course_snapshots.datetime") as clock:
+            clock.now.return_value = datetime(2026, 9, 29, tzinfo=UTC)
+            self._login("test-a")
+        same = self.client.get(path, headers=headers).json()
+        self.assertEqual(first["resources"]["courses"]["revision"], same["resources"]["courses"]["revision"])
+        self.assertNotEqual(first["resources"]["courses"]["collectedAt"], same["resources"]["courses"]["collectedAt"])
+        next_week = self.client.get(path.replace("09-28", "10-05"), headers=headers).json()
+        self.assertNotEqual(first["resources"]["course-progress"]["revision"],
+                            next_week["resources"]["course-progress"]["revision"])
+        self.now += 900
+        stale = self.client.get(path, headers=headers).json()["resources"]["courses"]
+        self.assertEqual(stale["status"], "stale")
+        self.assertNotEqual(stale["revision"], same["resources"]["courses"]["revision"])
+
+        other = self._login("test-b").json()
+        other_data = self.client.get(path, headers={"Authorization": f"Bearer {other['accessToken']}"}).json()
+        self.assertNotEqual(other_data["cacheScope"], first["cacheScope"])
+        self.assertNotEqual(other_data["resources"]["assignments"]["revision"],
+                            first["resources"]["assignments"]["revision"])
+        self.client.post("/api/v1/auth/logout", json={"refreshToken": tokens["refreshToken"]})
+        self.assertEqual(self.client.get(path, headers=headers).status_code, 401)
+
+    def test_manifest_validator_still_checks_account_session_and_data(self):
+        path = "/api/v1/iclass/sync-manifest?weekStart=2026-09-28"
+        tokens = self._login("test-a").json()
+        headers = {"Authorization": f"Bearer {tokens['accessToken']}", "Origin": WEB_ORIGIN}
+        first = self.client.get(path, headers=headers)
+        etag = first.headers["etag"]
+        self.assertIn("etag", first.headers["access-control-expose-headers"].lower())
+        self.assertIn("authorization", first.headers["vary"].lower())
+        conditional = {**headers, "If-None-Match": f'"other", W/{etag}'}
+        matched = self.client.get(path, headers=conditional)
+        self.assertEqual(matched.status_code, 304)
+        self.assertEqual(matched.headers["etag"], etag)
+        self.assertEqual(matched.headers["cache-control"], "no-store")
+        self.assertEqual(matched.content, b"")
+
+        second = self._login("test-b").json()
+        other = self.client.get(path, headers={**conditional, "Authorization": f"Bearer {second['accessToken']}"})
+        self.assertEqual(other.status_code, 200)
+        self.assertNotEqual(other.headers["etag"], etag)
+
+        self.now = 86_400
+        expired = self.client.get(path, headers=conditional)
+        self.assertEqual(expired.status_code, 200)
+        self.assertEqual(expired.json()["resources"]["courses"]["status"], "not_collected")
+
+        self.client.post("/api/v1/auth/logout", json={"refreshToken": tokens["refreshToken"]})
+        self.assertEqual(self.client.get(path, headers=conditional).status_code, 401)
 
     def setUp(self):
         self.now = 0

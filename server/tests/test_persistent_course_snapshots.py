@@ -8,6 +8,7 @@ import unittest
 
 from sqlalchemy import create_engine
 
+from server.inbbi_server.course_sync import build_manifest
 from server.inbbi_server.database import snapshot_metadata
 from server.inbbi_server.iclass_assignments import Assignment, AssignmentBatch
 from server.inbbi_server.iclass_course_notices import CourseNotice, CourseNoticeBatch
@@ -52,8 +53,10 @@ class PersistentCourseSnapshotsTests(unittest.TestCase):
             "user-a", generation, assignments=AssignmentBatch((_ASSIGNMENT,)),
             learning=LearningBatch((_LECTURE,)), course_notices=CourseNoticeBatch((_NOTICE,)),
         )
+        before = build_manifest(self.first, "user-a")
         self.engine.dispose()
         reopened = self._store(self._new_engine())
+        self.assertEqual(build_manifest(reopened, "user-a"), before)
         self.assertEqual(reopened.get("user-a")["items"][0]["progress"], 100)
         self.assertEqual(reopened.get_assignments("user-a")["items"][0]["title"], "과제")
         self.assertEqual(reopened.get_learning_items("user-a")["items"][0]["completion"], "completed")
@@ -65,6 +68,20 @@ class PersistentCourseSnapshotsTests(unittest.TestCase):
         self.assertEqual(profile["grade"], 3)
         self.assertIsNone(reopened.get_profile("user-b")["department"])
         self.assertEqual(reopened.get_assignments("user-b")["status"], "not_collected")
+
+    def test_deferred_collection_only_invalidates_affected_content_revisions(self):
+        generation = self.first.record("user-a", (_COURSE,), coursework_pending=True)
+        before = build_manifest(self.first, "user-a")["resources"]
+        self.first.complete_coursework(
+            "user-a", generation, assignments=AssignmentBatch((_ASSIGNMENT,)),
+            learning=LearningBatch((_LECTURE,)), course_notices=CourseNoticeBatch((_NOTICE,)),
+        )
+        reopened = self._store(self._new_engine())
+        after = build_manifest(reopened, "user-a")["resources"]
+        changed = {key for key in before if before[key]["revision"] != after[key]["revision"]}
+        self.assertEqual(changed, {
+            "courses", "assignments", "learning-items", "course-notices", "course-deadlines", "course-progress",
+        })
 
     def test_delayed_and_replayed_publications_cannot_replace_latest_membership(self):
         old = self.first.record("user-a", (_COURSE,), coursework_pending=True)

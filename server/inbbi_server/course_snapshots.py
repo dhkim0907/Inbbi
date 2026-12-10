@@ -204,6 +204,20 @@ class CourseSnapshotStore:
             return project_progress(self.get_assignments(user_id), self.get_learning_items(user_id),
                                     week_start=week_start)
 
+    def get_sync_resources(self, user_id: str, *, week_start=None):
+        with self._lock:
+            assignments = self.get_assignments(user_id)
+            learning = self.get_learning_items(user_id)
+            return {
+                "courses": self.get(user_id),
+                "assignments": assignments,
+                "learning-items": learning,
+                "learning-profile": self.get_profile(user_id),
+                "course-notices": self.get_course_notices(user_id),
+                "course-deadlines": project_deadlines(assignments, learning),
+                "course-progress": project_progress(assignments, learning, week_start=week_start),
+            }
+
     def get_profile(self, user_id: str):
         profile = self._get(self._profiles, user_id, lambda item: item)
         item = next(iter(profile["items"]), LearningProfile())
