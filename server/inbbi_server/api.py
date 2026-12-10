@@ -26,6 +26,14 @@ from .sessions import InvalidSession
 COOKIE = "inbbi_refresh"
 COOKIE_PATH = "/api/v1/auth"
 LOGIN_PATH = f"{COOKIE_PATH}/login"
+LOGIN_FAILURE_STATUSES = {
+    LoginStatus.INVALID_INPUT: 400,
+    LoginStatus.INVALID_CREDENTIALS: 401,
+    LoginStatus.ADDITIONAL_AUTH_REQUIRED: 409,
+    LoginStatus.BUSY: 429,
+    LoginStatus.INDETERMINATE: 503,
+    LoginStatus.UNAVAILABLE: 503,
+}
 
 
 @dataclass(frozen=True)
@@ -123,16 +131,20 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
 
     @app.middleware("http")
     async def boundary(request, call_next):
-        error_response = login_error if request.method == "POST" and request.url.path == LOGIN_PATH else error
+        failure = (
+            login_error
+            if request.method == "POST" and request.url.path in (LOGIN_PATH, LOGIN_PATH + "/")
+            else error
+        )
         origin = request.headers.get("origin")
         if origin is not None and origin not in settings.allowed_origins:
-            response = error_response("forbidden", 403)
+            response = failure("forbidden", 403)
         else:
             try:
                 response = await call_next(request)
             except Exception:
                 # 제공자/DB 예외에 비밀번호·토큰이 포함될 수 있다.
-                response = error_response("unavailable", 503)
+                response = failure(LoginStatus.UNAVAILABLE.value, 503)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
         return response
@@ -183,10 +195,10 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
                     or not isinstance(password, str) or not password or len(password) > 1024):
                 raise InputError()
         except InputError:
-            return login_error("invalid_input", 400)
+            return login_error(LoginStatus.INVALID_INPUT.value, 400)
         client = request.client.host if request.client else "unknown"
         if not limiter.allow(client, account):
-            response = login_error("busy", 429)
+            response = login_error(LoginStatus.BUSY.value, 429)
             response.headers["Retry-After"] = str(settings.login_window)
             return response
         result = await authenticator.login(account, password)
@@ -232,16 +244,10 @@ def create_app(authenticator, store, settings: ApiSettings, lifespan=None, *,
                     # 수강 목록이 제공되지 않아도 이미 발급한 앱 세션을 반환한다.
                     pass
             return response
-        statuses = {
-            LoginStatus.INVALID_CREDENTIALS: ("invalid_credentials", 401),
-            LoginStatus.INVALID_INPUT: ("invalid_input", 400),
-            LoginStatus.BUSY: ("busy", 429),
-            LoginStatus.ADDITIONAL_AUTH_REQUIRED: ("additional_auth_required", 409),
-        }
-        if result.status == LoginStatus.INDETERMINATE:
-            return login_error("indeterminate", 503, legacy_error="unavailable")
-        code, status = statuses.get(result.status, ("unavailable", 503))
-        return login_error(code, status)
+        failure = result.status
+        if failure not in LOGIN_FAILURE_STATUSES:
+            failure = LoginStatus.UNAVAILABLE
+        return login_error(failure.value, LOGIN_FAILURE_STATUSES[failure])
 
     @app.post("/api/v1/auth/refresh")
     async def refresh(request: Request):

@@ -46,10 +46,31 @@ class TestAuthApi {
           body: jsonEncode({'loginId': loginId, 'password': password}),
         )
         .timeout(const Duration(seconds: 15));
-    if (response.statusCode == 401) {
-      throw const AuthException('아이디 또는 비밀번호를 확인해 주세요.');
+    if (response.statusCode != 200) {
+      throw _loginFailure(response);
     }
     return _parseTokens(response);
+  }
+
+  AuthException _loginFailure(http.Response response) {
+    Object? code;
+    try {
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      if (data is Map<String, dynamic>) code = data['code'];
+    } on FormatException {
+      return const AuthException('로그인 서버에 연결하지 못했어요.');
+    }
+
+    return AuthException(switch (code) {
+      'invalid_input' => '아이디와 비밀번호 입력을 확인해 주세요.',
+      'invalid_credentials' => '아이디 또는 비밀번호를 확인해 주세요.',
+      'forbidden' => '이 접속 환경에서는 로그인할 수 없어요.',
+      'additional_auth_required' => 'I-Class에서 추가 인증을 완료해 주세요.',
+      'busy' => '잠시 후 다시 로그인해 주세요.',
+      'indeterminate' => '로그인 결과를 확인하지 못했어요. 다시 시도해 주세요.',
+      'unavailable' => '지금은 로그인 서비스를 이용할 수 없어요. 잠시 후 다시 시도해 주세요.',
+      _ => '로그인 서버에 연결하지 못했어요.',
+    });
   }
 
   Future<AuthTokens> refresh(String? refreshToken) async {

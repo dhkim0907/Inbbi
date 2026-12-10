@@ -14,6 +14,11 @@ import 'package:inbbi/features/notification/push/push_service.dart';
 import 'package:inbbi/features/notification/push/push_scope.dart';
 import 'package:inbbi/features/notification/push/push_settings_card.dart';
 import 'package:inbbi/features/notification/notification_service.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
 import 'notification_service_test.dart' show MemoryStorage;
 
 Map<String, dynamic> payload([String id = 'event-1']) => {
@@ -31,6 +36,7 @@ class FakeGateway implements PushGateway {
   PushPermission status = PushPermission.allowed;
   Map<String, dynamic>? initial;
   bool fail = false;
+  String? token = 'fake-token';
   int disableCalls = 0;
   @override
   Future<void> initialize() async {
@@ -50,7 +56,7 @@ class FakeGateway implements PushGateway {
   @override
   Future<String?> enable() async {
     if (fail) throw StateError('fail');
-    return 'fake-token';
+    return token;
   }
 
   @override
@@ -119,6 +125,19 @@ void main() {
     expect(service.debugToken, isNull);
     expect(gateway.disableCalls, 1);
   });
+  test('자동 재연결 중 수신 토큰이 없으면 오류를 표시하고 재시도한다', () async {
+    prefs.value = true;
+    gateway.token = null;
+
+    await service.initialize();
+    expect(service.currentToken, isNull);
+    expect(service.error, isNotNull);
+
+    gateway.token = 'restored-token';
+    await service.setEnabled(true);
+    expect(service.currentToken, 'restored-token');
+    expect(service.error, isNull);
+  });
   test('초기 알림 클릭과 수신 중복 방지, 읽음 유지', () async {
     gateway.initial = payload();
     await service.initialize();
@@ -163,6 +182,10 @@ void main() {
     expect(notifications.items, isEmpty);
   });
   testWidgets('로그인 후 메인 셸에서 보류된 클릭을 소비하고 읽음 처리', (tester) async {
+    final preferences = SharedPreferencesAsyncPlatform.instance;
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    addTearDown(() => SharedPreferencesAsyncPlatform.instance = preferences);
     tester.view.physicalSize = const Size(1280, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -190,11 +213,7 @@ void main() {
       ),
     );
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    await tester.pumpAndSettle(
-      const Duration(milliseconds: 100),
-      EnginePhase.sendSemanticsUpdate,
-      const Duration(seconds: 3),
-    );
+    await tester.pump();
     expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 1);
     expect(service.opened.value, isNull);
     expect(notifications.unreadCount, 0);

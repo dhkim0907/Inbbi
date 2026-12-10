@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:inbbi/features/notice_feed/notice_feed_api.dart';
 import 'package:inbbi/core/theme/app_theme.dart';
 import 'package:inbbi/features/notice_feed/notice_feed_page.dart';
+import 'package:inbbi/features/notice_feed/notice_source_dialogs.dart';
 import 'package:inbbi/features/notice_feed/notice_sources.dart';
 import 'package:inbbi/features/notification/notification_scope.dart';
 import 'package:inbbi/features/notification/notification_service.dart';
@@ -38,7 +39,8 @@ NoticeFeedApi _noticeApi({bool Function()? customUnavailable}) => NoticeFeedApi(
         jsonEncode({
           'status': status,
           'items': [
-            if (status == 'ready')
+            if (status == 'ready' &&
+                input['url'] != 'https://example.com/empty')
               {
                 'title': '게시판에서 읽은 실제 형식의 공지',
                 'url': 'https://example.com/articles/1',
@@ -241,6 +243,15 @@ void main() {
       addTearDown(notifications.dispose);
       await notifications.initialize();
       final review = GlobalKey();
+      await sources.put(
+        const NoticeSource(
+          id: 'empty',
+          name: '수집 대기 게시판',
+          color: 0xFF3674BF,
+          url: 'https://example.com/empty',
+        ),
+      );
+      final settingsBeforeRegistration = storage.value;
       var customUnavailable = false;
       var boardRequests = 0;
       await tester.pumpWidget(
@@ -265,6 +276,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('notice-filter:empty')), findsNothing);
       await tester.tap(find.byTooltip('공지 페이지 추가'));
       await tester.pumpAndSettle();
       expect(find.textContaining('CSS 선택자'), findsNothing);
@@ -282,7 +294,7 @@ void main() {
       await tester.tap(find.text('공지 미리보기'));
       await tester.pumpAndSettle();
       expect(find.text('이 사이트는 아직 수집 대상에 등록되지 않았어요.'), findsOneWidget);
-      expect(storage.value, isNull);
+      expect(storage.value, settingsBeforeRegistration);
       await tester.enterText(url, 'https://example.com/new');
       await tester.tap(find.text('공지 미리보기'));
       await tester.pumpAndSettle();
@@ -319,12 +331,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('공지 페이지 설정'), findsOneWidget);
       expect(find.text('기본 카테고리'), findsOneWidget);
+      final manager = find.byType(NoticeSourceManager);
+      for (final name in ['학교', '장학', 'I-Class', '테스트 게시판']) {
+        expect(
+          find.descendant(of: manager, matching: find.text(name)),
+          findsOneWidget,
+        );
+      }
+      for (final name in ['전체', '학과', '동아리', '취업지원', '국제교류', '수집 대기 게시판']) {
+        expect(
+          find.descendant(of: manager, matching: find.text(name)),
+          findsNothing,
+        );
+      }
       await captureReview(tester, review, 'notice-manage-${width.toInt()}');
       final colorButton = find.widgetWithText(OutlinedButton, '색상').first;
       await tester.ensureVisible(colorButton);
       await tester.tap(colorButton);
       await tester.pumpAndSettle();
-      expect(find.text('전체 · 색상 변경'), findsOneWidget);
+      expect(find.text('학교 · 색상 변경'), findsOneWidget);
       expect(find.byKey(const ValueKey('notice-category-name')), findsNothing);
       await captureReview(
         tester,
@@ -335,13 +360,13 @@ void main() {
       await tester.tap(find.byKey(ValueKey('notice-color-$color')));
       await tester.tap(find.text('저장'));
       await tester.pumpAndSettle();
-      expect(sources.sources.first.name, '전체');
-      expect(sources.sources.first.color, color);
+      expect(sources.sources[1].name, '학교');
+      expect(sources.sources[1].color, color);
       final toggle = find.byType(Switch).first;
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
-      expect(sources.sources.first.enabled, isFalse);
+      expect(sources.sources[1].enabled, isFalse);
       expect(find.text('일시정지'), findsOneWidget);
       expect(find.text('수집을 일시정지했어요. 기존 공지는 유지됩니다.'), findsOneWidget);
       await tester.tap(find.byTooltip('닫기'));

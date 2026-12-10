@@ -1,10 +1,17 @@
-from unittest import TestCase
+import asyncio
+import socket
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.inbbi_server.custom_notices import add_custom_notice_routes
+from server.inbbi_server.custom_notices import (
+    NonPublicBoardAddress,
+    _fetch_public_board,
+    add_custom_notice_routes,
+)
 
 
 class CustomNoticeTests(TestCase):
@@ -47,9 +54,18 @@ class CustomNoticeTests(TestCase):
                     "publishedOn": "2026-12-08",
                 }]})
 
+    def test_school_subdomains_need_no_individual_registration(self):
+        for url in ("https://inha.ac.kr/board", "https://department.inha.ac.kr/board",
+                    "https://news.department.inha.ac.kr/board"):
+            with self.subTest(url=url):
+                self.assertEqual(self.request(url)["status"], "ready")
+
     def test_rejected_addresses_never_reach_fetch(self):
         for url, reason in (
             ("https://127.0.0.1/board", "unsupported_site"),
+            ("https://notinha.ac.kr/board", "unsupported_site"),
+            ("https://dept.inha.ac.kr.example.org/board", "unsupported_site"),
+            ("https://dept..inha.ac.kr/board", "unsupported_site"),
             ("http://notices.example/board", "invalid_url"),
             ("https://notices.example:8443/board", "invalid_url"),
             ("https://notices.example@other.test/board", "invalid_url"),
@@ -63,3 +79,30 @@ class CustomNoticeTests(TestCase):
         self.assertEqual(self.request(base + "/gone")["status"], "not_found")
         self.assertEqual(self.request(base + "/landing")["status"], "no_items")
         self.assertEqual(self.request(base + "/board", row=".post")["status"], "invalid_selectors")
+
+
+class PublicBoardAddressTests(IsolatedAsyncioTestCase):
+    @staticmethod
+    def v4_result(ip):
+        return (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 443))
+
+    async def test_pins_public_address_and_preserves_tls_hostname(self):
+        fetch = AsyncMock(return_value="<html></html>")
+        host = "department.inha.ac.kr"
+        with patch.object(asyncio.get_running_loop(), "getaddrinfo", new_callable=AsyncMock) as resolve:
+            with patch("server.inbbi_server.custom_notices._fetch_html", fetch):
+                resolve.return_value = [self.v4_result("8.8.8.8")]
+                await _fetch_public_board(f"https://{host}/board?year=2026")
+
+        fetch.assert_awaited_once_with(httpx.URL("https://8.8.8.8/board?year=2026"), host=host)
+
+    async def test_private_or_mixed_dns_answers_are_rejected_before_fetch(self):
+        fetch = AsyncMock()
+        with patch.object(asyncio.get_running_loop(), "getaddrinfo", new_callable=AsyncMock) as resolve:
+            with patch("server.inbbi_server.custom_notices._fetch_html", fetch):
+                for answers in (["127.0.0.1"], ["8.8.8.8", "169.254.169.254"]):
+                    resolve.return_value = [self.v4_result(ip) for ip in answers]
+                    with self.assertRaises(NonPublicBoardAddress):
+                        await _fetch_public_board("https://department.inha.ac.kr/board")
+
+        fetch.assert_not_awaited()

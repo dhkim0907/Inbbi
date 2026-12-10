@@ -165,6 +165,8 @@ class _LoginPageState extends State<LoginPage> {
         const SizedBox(height: 8),
         TextField(
           controller: _idController,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _handleLogin(),
           keyboardType: TextInputType.text,
           style: const TextStyle(fontSize: 16, color: Colors.black),
           decoration: _fieldDecoration(''),
@@ -181,6 +183,8 @@ class _LoginPageState extends State<LoginPage> {
         const SizedBox(height: 8),
         TextField(
           controller: _passwordController,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _handleLogin(),
           obscureText: true,
           style: const TextStyle(fontSize: 16, color: Colors.black),
           decoration: _fieldDecoration(''),

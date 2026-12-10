@@ -1,8 +1,10 @@
-"""Fetch text from administrator-approved public notice boards."""
+"""Fetch text from public Inha and administrator-approved notice boards."""
 
 import asyncio
+import ipaddress
 import os
 import re
+import socket
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
@@ -13,9 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .public_notices import SOURCES, _fetch_html, _published_at, parse_notices
 
 
-_DEFAULT_HOSTS = frozenset(urlsplit(source.url).hostname for source in SOURCES.values()) | {
-    "aix.inha.ac.kr",
-}
+_INHA_DOMAIN = "inha.ac.kr"
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SIMPLE_SELECTOR = re.compile(r"[a-zA-Z0-9_#. >+~-]+")
 _AUTO_LINK = (
     'a[href$="/artclView.do"], a[href*="/artclView.do?"], '
@@ -45,6 +46,39 @@ def _https_url(value):
     except ValueError:
         pass
     return None
+
+
+class NonPublicBoardAddress(Exception):
+    pass
+
+
+def _allowed_host(host, extra_hosts):
+    if len(host) > 253 or any(not _DNS_LABEL.fullmatch(label) for label in host.split(".")):
+        return False
+    return host == _INHA_DOMAIN or host.endswith("." + _INHA_DOMAIN) or host in extra_hosts
+
+
+async def _fetch_public_board(url):
+    host = urlsplit(url).hostname
+    try:
+        addresses = await asyncio.get_running_loop().getaddrinfo(
+            host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP,
+        )
+    except OSError as error:
+        raise httpx.ConnectError("Could not resolve the board address") from error
+    ips = {ipaddress.ip_address(info[4][0]) for info in addresses}
+    if not ips or any(
+        not ip.is_global or ip.is_multicast or ip.is_reserved
+        or (ip.version == 6 and ip.ipv4_mapped is not None)
+        for ip in ips
+    ):
+        raise NonPublicBoardAddress()
+
+    # Connect to the validated address without re-resolving DNS. TLS and the
+    # HTTP Host header still use the original hostname.
+    address = min(ips, key=lambda ip: (ip.version, int(ip)))
+    target = httpx.URL(url).copy_with(host=address.compressed)
+    return await _fetch_html(target, host=host)
 
 
 def _parse_board(board, html, url, selectors):
@@ -110,10 +144,10 @@ def _selectors(board):
     return selectors
 
 
-def add_custom_notice_routes(app, *, fetch=_fetch_html, allowed_hosts=None):
+def add_custom_notice_routes(app, *, fetch=_fetch_public_board, allowed_hosts=None):
     if allowed_hosts is None:
         configured = os.environ.get("INBBI_NOTICE_HOSTS", "").split(",")
-        allowed_hosts = _DEFAULT_HOSTS | {host.strip().lower() for host in configured if host.strip()}
+        allowed_hosts = {host.strip().lower() for host in configured if host.strip()}
     slots = asyncio.Semaphore(4)
 
     @app.post("/api/v1/notices/custom")
@@ -121,7 +155,7 @@ def add_custom_notice_routes(app, *, fetch=_fetch_html, allowed_hosts=None):
         url = _https_url(board.url)
         if url is None or url.fragment:
             return {"status": "invalid_url", "items": []}
-        if url.hostname not in allowed_hosts:
+        if not _allowed_host(url.hostname, allowed_hosts):
             return {"status": "unsupported_site", "items": []}
         try:
             selectors = _selectors(board)
@@ -143,6 +177,8 @@ def add_custom_notice_routes(app, *, fetch=_fetch_html, allowed_hosts=None):
             else:
                 reason = "unavailable"
             return {"status": reason, "items": []}
+        except NonPublicBoardAddress:
+            return {"status": "unsupported_site", "items": []}
         except ValueError:
             return {"status": "unsupported_page", "items": []}
         except (httpx.HTTPError, TimeoutError):

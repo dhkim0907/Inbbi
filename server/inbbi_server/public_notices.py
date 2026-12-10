@@ -141,10 +141,15 @@ def parse_notices(source, html):
     return list(parser.result.values())
 
 
-async def _fetch_html(url):
+async def _fetch_html(url, *, host=None):
     async with asyncio.timeout(7):
+        headers = {"Accept": "text/html"}
+        extensions = {}
+        if host is not None:
+            headers["Host"] = host
+            extensions["sni_hostname"] = host
         async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
-            async with client.stream("GET", url, headers={"Accept": "text/html"}) as response:
+            async with client.stream("GET", url, headers=headers, extensions=extensions) as response:
                 response.raise_for_status()
                 if "text/html" not in response.headers.get("Content-Type", "").lower():
                     raise ValueError("Unexpected board response")

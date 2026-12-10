@@ -7,6 +7,7 @@ import '../../core/widgets/responsive_card_grid.dart';
 import '../../core/widgets/titled_card.dart';
 import '../auth/auth_scope.dart';
 import '../auth/auth_session_service.dart';
+import '../auth/learning_profile.dart';
 import 'course_api.dart';
 
 class CourseManagementPage extends StatefulWidget {
@@ -27,8 +28,6 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
 
   static const String _subtitle = 'I-Class 수강 현황과 과제를 한눈에 확인해요.';
 
-  // TODO: 실제 사용자 이름/동기화 상태로 교체
-  static const String _userFullName = '염가영';
   static const String _syncLabel = '동기화됨';
 
   // TODO: 실제 오늘 액션 데이터로 교체
@@ -40,6 +39,7 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
 
   AuthSessionService? _session;
   Future<CourseList?>? _request;
+  Future<LearningProfile?>? _profile;
   String _selectedTab = _tabs[0];
 
   @override
@@ -49,13 +49,17 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
     if (_session != session) {
       _session = session;
       _request = widget.active ? _load() : null;
+      _profile = widget.active ? session?.fetchProfile() : null;
     }
   }
 
   @override
   void didUpdateWidget(CourseManagementPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) _request = _load();
+    if (widget.active && !oldWidget.active) {
+      _request = _load();
+      _profile = _session?.fetchProfile();
+    }
   }
 
   Future<CourseList?> _load() async {
@@ -230,13 +234,22 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(color: _borderColor),
                     ),
-                    child: const Text(
-                      '$_userFullName · $_syncLabel',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                      ),
+                    child: FutureBuilder<LearningProfile?>(
+                      future: _profile,
+                      builder: (context, snapshot) {
+                        final name =
+                            snapshot.connectionState == ConnectionState.done
+                            ? snapshot.data?.displayName
+                            : null;
+                        return Text(
+                          name == null ? _syncLabel : '$name · $_syncLabel',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ],

@@ -22,26 +22,20 @@ class NoticeFeedPage extends StatefulWidget {
 }
 
 class _NoticeFeedPageState extends State<NoticeFeedPage> {
-  static const _filterIds = {'all', 'school', 'scholarship'};
-  static const _iClassFilter = NoticeSource(
-    id: 'iclass',
-    name: 'I-Class',
-    color: 0xFF7560C5,
-    builtIn: true,
-  );
-
   late final _sources =
       widget.sources ?? NoticeSources(PreferencesNoticeSourceStorage());
   List<NoticeSource> get _filters => [
-    ..._sources.sources.where((source) => _filterIds.contains(source.id)),
-    _iClassFilter,
-    ..._sources.customBoards,
+    ..._sources.sources.where((source) => source.builtIn),
+    ..._sources.customBoards.where(
+      (source) => _visibleCustomIds.value.contains(source.id),
+    ),
   ];
 
   final _search = TextEditingController();
   String _selected = 'all';
   AuthSessionService? _auth;
   Future<NoticeFeed?>? _request;
+  final _visibleCustomIds = ValueNotifier<Set<String>>(const {});
   final _customItems = <String, List<NoticeItem>>{};
   final _customErrors = <String, String>{};
   final _customSettings = <String, (String, String, String, String, String)>{};
@@ -61,6 +55,7 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
   @override
   void dispose() {
     _search.dispose();
+    _visibleCustomIds.dispose();
     if (widget.sources == null) _sources.dispose();
     super.dispose();
   }
@@ -78,10 +73,11 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
     if (result == null || !mounted) return;
     final source = result.source;
     setState(() {
-      _selected = source.id;
+      _selected = result.items.isEmpty ? 'all' : source.id;
       _customSettings[source.id] = _settingsFor(source);
       _customItems[source.id] = result.items;
       _customErrors.remove(source.id);
+      _updateVisibleCustomIds();
       _search.clear();
     });
   }
@@ -90,12 +86,13 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
     final before = {for (final board in _sources.customBoards) board.id: board};
     await showDialog<void>(
       context: context,
-      builder: (_) => NoticeSourceManager(sources: _sources, api: _api),
+      builder: (_) => NoticeSourceManager(
+        sources: _sources,
+        api: _api,
+        visibleCustomIds: _visibleCustomIds,
+      ),
     );
     if (!mounted) return;
-    if (!_filters.any((source) => source.id == _selected)) {
-      setState(() => _selected = 'all');
-    }
     final after = {for (final board in _sources.customBoards) board.id: board};
     final changed = {
       for (final board in after.values)
@@ -117,6 +114,20 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
     board.linkSelector,
     board.dateSelector,
   );
+
+  void _updateVisibleCustomIds() {
+    final ids = {
+      for (final entry in _customItems.entries)
+        if (entry.value.isNotEmpty) entry.key,
+    };
+    if (!_sources.sources.any(
+      (source) =>
+          source.id == _selected && (source.builtIn || ids.contains(source.id)),
+    )) {
+      _selected = 'all';
+    }
+    _visibleCustomIds.value = ids;
+  }
 
   Future<void> _refreshCustom({Set<String>? only}) async {
     final api = _api;
@@ -146,6 +157,7 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
           _customRequests.remove(board.id);
         }
       }
+      _updateVisibleCustomIds();
       for (final board in active) {
         if (api == null) {
           _customRequests.remove(board.id);
@@ -178,6 +190,7 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
             _customErrors[id] = error;
           }
         }
+        _updateVisibleCustomIds();
       });
     }
   }
@@ -238,7 +251,8 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
         final window = _api?.dateWindow ?? NoticeDateWindow(DateTime.now());
         for (final item in [
           ...?feed?.items,
-          for (final items in _customItems.values) ...items,
+          for (final source in _sources.customBoards)
+            ...?_customItems[source.id],
         ]) {
           if (window.includes(item) &&
               (_selected == 'all' || item.sourceId == _selected) &&
@@ -265,7 +279,7 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
           null when snapshot.hasError || feed?.unavailable == true =>
             notices.isEmpty ? '공지를 불러오지 못했어요.' : '일부 공지를 불러오지 못했어요.',
           null when _selected == 'all' && _customErrors.isNotEmpty =>
-            '일부 추가 게시판을 불러오지 못했어요. 해당 필터에서 상태를 확인해 주세요.',
+            '일부 추가 게시판을 불러오지 못했어요.',
           null when feed?.stale == true => '이전에 수집한 공지가 포함되어 있어요.',
           _ => null,
         };

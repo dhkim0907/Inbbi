@@ -21,10 +21,13 @@ class CalendarController extends ChangeNotifier {
     this.appWriter,
     this.appOnlyWriter,
     this.googleWriter,
-    this.sampleEvents,
     this.googleTasks,
     this.fetchCourseDeadlines,
+    this.onGoogleLinked,
   });
+
+  final VoidCallback? onGoogleLinked;
+  bool _googleLinkPending = false;
 
   final AppCalendarApi appApi;
   final CalendarSession session;
@@ -36,10 +39,7 @@ class CalendarController extends ChangeNotifier {
   final CalendarEventWriter? googleWriter;
   final GoogleTasksService? googleTasks;
   final Future<List<CalendarEvent>> Function()? fetchCourseDeadlines;
-  final List<CalendarEvent> Function(DateTime month)? sampleEvents;
   StreamSubscription<GoogleCalendarAccount?>? _accountSubscription;
-  final Map<String, CalendarEvent> _editedSamples = {};
-  final Set<String> _deletedSamples = {};
   List<CalendarEvent> _appEvents = [];
   List<CalendarEvent>? _courseDeadlines;
   int _deadlineRequest = 0;
@@ -73,14 +73,6 @@ class CalendarController extends ChangeNotifier {
   bool _disposed = false;
 
   List<CalendarEvent> get events => [
-    ...?sampleEvents
-        ?.call(month)
-        .where(
-          (event) =>
-              !_editedSamples.containsKey(event.id) &&
-              !_deletedSamples.contains(event.id),
-        ),
-    ..._editedSamples.values.where((event) => event.overlapsMonth(month)),
     ..._tasks.where((event) => event.overlapsMonth(month)),
     ..._appEvents.where(
       (event) =>
@@ -118,7 +110,7 @@ class CalendarController extends ChangeNotifier {
       if (value != null) {
         unawaited(refreshTasks());
         if (serverConnectionAvailable) {
-          unawaited(connectGoogleToServer());
+          unawaited(connectGoogleToServer(userInitiated: false));
         } else {
           unawaited(refreshGoogle());
         }
@@ -143,6 +135,7 @@ class CalendarController extends ChangeNotifier {
     _resetTasks();
     _googleRequest++;
     googleAccount = account;
+    if (account == null) _googleLinkPending = false;
     _googleEvents = [];
     googleLoading = false;
     googleLoaded = false;
@@ -290,28 +283,6 @@ class CalendarController extends ChangeNotifier {
       }
       return updated;
     }
-    if (event.id.startsWith('sample:') && sampleEvents != null) {
-      final updated = CalendarEvent(
-        id: event.id,
-        source: event.source,
-        calendarId: event.calendarId,
-        title: draft.title,
-        category: draft.category,
-        start: draft.allDay
-            ? DateTime.utc(draft.start.year, draft.start.month, draft.start.day)
-            : draft.start,
-        end: draft.allDay
-            ? DateTime.utc(draft.end.year, draft.end.month, draft.end.day)
-            : draft.end,
-        allDay: draft.allDay,
-        isCompleted: event.isCompleted,
-        location: draft.location,
-        memo: draft.memo,
-      );
-      _editedSamples[event.id] = updated;
-      _emit();
-      return updated;
-    }
     final writer = _writerFor(event);
     final token = event.source == CalendarSource.google
         ? await _googleToken
@@ -339,12 +310,6 @@ class CalendarController extends ChangeNotifier {
         _tasks = _tasks.where((task) => task.id != event.id).toList();
         await refreshTasks();
       }
-      return;
-    }
-    if (event.id.startsWith('sample:') && sampleEvents != null) {
-      _editedSamples.remove(event.id);
-      _deletedSamples.add(event.id);
-      _emit();
       return;
     }
     final writer = _writerFor(event);
@@ -433,6 +398,7 @@ class CalendarController extends ChangeNotifier {
         _googleEvents = fetched.events;
         googleReceivedCount = fetched.receivedCount;
         googleLoaded = true;
+        if (!serverConnectionAvailable) _notifyGoogleLinked();
         if (fetched.receivedCount > 0 && fetched.events.isEmpty) {
           googleError = 'Google에서 일정을 받았지만 날짜 형식을 읽지 못했어요.';
         }
@@ -485,34 +451,71 @@ class CalendarController extends ChangeNotifier {
     await refreshApp();
   }
 
+  void _notifyGoogleLinked() {
+    if (_disposed || !_googleLinkPending) return;
+    _googleLinkPending = false;
+    onGoogleLinked?.call();
+  }
+
   Future<void> connectGoogle() async {
+    _googleLinkPending = true;
     googleError = null;
     _emit();
     try {
       final account = await googleAuth.connect();
-      if (account == null) return;
-      if (_setGoogleAccount(account)) unawaited(refreshTasks());
+      if (account == null) {
+        _googleLinkPending = false;
+        return;
+      }
+      if (_setGoogleAccount(account)) {
+        unawaited(refreshTasks());
+        if (kIsWeb) await refreshGoogle();
+      }
       if (!kIsWeb && serverConnectionAvailable && !serverLinked) {
         await connectGoogleToServer();
       }
       if (!serverConnectionAvailable && !kIsWeb) await authorizeGoogle();
     } catch (_) {
+      _googleLinkPending = false;
       googleError = 'Google 계정을 연결하지 못했어요.';
       _emit();
     }
   }
 
-  Future<void> authorizeGoogle() => refreshGoogle(interactive: true);
+  Future<void> authorizeGoogle() async {
+    if (serverLinked) {
+      if (googleLoading) return;
+      googleLoading = true;
+      googleError = null;
+      _emit();
+      try {
+        await googleAuth.accessToken(interactive: true);
+      } catch (_) {
+        googleError = 'Google 일정·할 일 권한을 갱신하지 못했어요.';
+      } finally {
+        googleLoading = false;
+        _emit();
+      }
+    } else {
+      if (googleAccount != null && googleAuthorizationRequired) {
+        _googleLinkPending = true;
+      }
+      await refreshGoogle(interactive: true);
+    }
+    await refreshTasks();
+  }
 
   /// Call from a user gesture after app authentication is available.
-  Future<void> connectGoogleToServer() async {
+  Future<void> connectGoogleToServer({bool userInitiated = true}) async {
     final link = serverLink;
     if (link == null || !link.configured || session.token == null) {
       serverLinkError = '일정 서버 로그인이 필요해요.';
       _emit();
       return;
     }
-    if (googleAccount == null || serverLinkBusy) return;
+    if (googleAccount == null || serverLinked) return;
+    if (userInitiated) _googleLinkPending = true;
+    if (serverLinkBusy) return;
     serverLinkBusy = true;
     serverLinkError = null;
     _emit();
@@ -525,6 +528,8 @@ class CalendarController extends ChangeNotifier {
       await link.connect(code);
       serverLinked = true;
       googleAuthorizationRequired = false;
+      _emit();
+      _notifyGoogleLinked();
       await refreshApp();
     } on GoogleServerLinkAuthRequired {
       serverLinkError = '일정 서버 로그인이 필요해요.';

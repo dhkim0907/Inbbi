@@ -171,43 +171,4 @@ void main() {
       );
     });
   }
-
-  test('종일 샘플 수정은 날짜와 완료 상태를 유지하고 삭제는 새로고침 후 복원하지 않는다', () async {
-    final event = CalendarEvent(
-      id: 'sample:all-day',
-      source: CalendarSource.appServer,
-      title: '원본',
-      category: '과제',
-      isCompleted: true,
-      start: DateTime.utc(2026, 10, 9),
-      end: DateTime.utc(2026, 10, 10),
-      allDay: true,
-    );
-    final controller = CalendarController(
-      appApi: _AppApi(),
-      session: CalendarSession(),
-      googleAuth: _Auth(),
-      googleApi: _GoogleApi(),
-      sampleEvents: (_) => [event],
-    )..month = DateTime(2026, 10);
-    addTearDown(controller.dispose);
-    final updated = await controller.updateEvent(
-      event,
-      CalendarEventDraft(
-        title: '수정본',
-        category: '과제',
-        start: DateTime(2026, 10, 10),
-        end: DateTime(2026, 10, 11),
-        allDay: true,
-      ),
-    );
-    expect(updated.start, DateTime.utc(2026, 10, 10));
-    expect(updated.isCompleted, isTrue);
-    expect(updated.occursOn(DateTime(2026, 10, 10)), isTrue);
-    await controller.refresh();
-    expect(controller.events.single.title, '수정본');
-    await controller.deleteEvent(updated);
-    await controller.refresh();
-    expect(controller.events, isEmpty);
-  });
 }

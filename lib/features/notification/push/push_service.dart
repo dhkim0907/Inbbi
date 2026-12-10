@@ -86,7 +86,7 @@ class PushService extends ChangeNotifier {
       if (initial != null) await receive(initial, open: true);
       await syncInbox();
       if (enabled && permission == PushPermission.allowed) {
-        _token = await gateway.enable();
+        _token = await _requireToken();
       }
       if (!enabled && permission == PushPermission.allowed) {
         await gateway.disable();
@@ -104,6 +104,12 @@ class PushService extends ChangeNotifier {
     _emit();
   }
 
+  Future<String> _requireToken() async {
+    final token = await gateway.enable();
+    if (token == null || token.isEmpty) throw StateError('Missing token');
+    return token;
+  }
+
   Future<void> setEnabled(bool value) async {
     if (busy || !initialized) return;
     busy = true;
@@ -116,8 +122,7 @@ class PushService extends ChangeNotifier {
           error = '알림 권한이 꺼져 있어요. 기기 또는 브라우저 설정에서 허용해 주세요.';
           return;
         }
-        _token = await gateway.enable();
-        if (_token == null) throw StateError('Missing token');
+        _token = await _requireToken();
         try {
           await preferences.saveEnabled(true);
         } catch (_) {

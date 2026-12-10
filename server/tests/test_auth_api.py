@@ -121,8 +121,7 @@ class AuthApiTests(unittest.TestCase):
                 client = TestClient(create_app(provider, store, ApiSettings()))
                 response = client.post("/api/v1/auth/login", json={"loginId": "StudentA", "password": "fixture-password"})
                 self.assertEqual(response.status_code, http_status)
-                legacy = "unavailable" if status == LoginStatus.INDETERMINATE else status.value
-                self.assertEqual(response.json(), {"error": legacy, "code": status.value})
+                self.assertEqual(response.json(), {"error": status.value, "code": status.value})
                 self.assertEqual(store.calls, [])
                 self.assertNotIn("fixture-password", response.text)
         self.provider.status = LoginStatus.AUTHENTICATED

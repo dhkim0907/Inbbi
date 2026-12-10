@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:inbbi/features/calendar/app_calendar_api.dart';
 import 'package:inbbi/features/calendar/calendar_controller.dart';
 import 'package:inbbi/features/calendar/calendar_event.dart';
+import 'package:inbbi/features/calendar/calendar_event_draft.dart';
+import 'package:inbbi/features/calendar/calendar_event_writer.dart';
 import 'package:inbbi/features/calendar/calendar_event_details_dialog.dart';
 import 'package:inbbi/features/calendar/calendar_page.dart';
 import 'package:inbbi/features/calendar/calendar_event_dialog.dart';
@@ -26,6 +28,42 @@ class _AppApi implements AppCalendarApi {
   Future<List<CalendarEvent>> fetchMonth(DateTime month) async {
     if (fail) throw StateError('offline');
     return events;
+  }
+}
+
+class _Writer implements CalendarEventWriter {
+  _Writer(this.api);
+
+  final _AppApi api;
+
+  @override
+  Future<CalendarEvent> create(CalendarEventDraft draft, String token) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<CalendarEvent> update(
+    String eventId,
+    CalendarEventDraft draft,
+    String token,
+  ) async {
+    final event = CalendarEvent(
+      id: eventId,
+      source: CalendarSource.appServer,
+      title: draft.title,
+      category: draft.category,
+      start: draft.start,
+      end: draft.end,
+      allDay: draft.allDay,
+      memo: draft.memo,
+      location: draft.location,
+    );
+    api.events = [event];
+    return event;
+  }
+
+  @override
+  Future<void> delete(String eventId, String token) async {
+    api.events = [];
   }
 }
 
@@ -119,14 +157,14 @@ void main() {
   }
 
   for (final width in [390.0, 840.0]) {
-    testWidgets('샘플 수정·취소·삭제 확인과 목록 반영 $width', (tester) async {
+    testWidgets('서버 일정 수정·취소·삭제 확인과 목록 반영 $width', (tester) async {
       tester.view.physicalSize = Size(width, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final today = DateTime.now();
       final event = CalendarEvent(
-        id: 'sample:actions',
+        id: 'event-actions',
         source: CalendarSource.appServer,
         title: '기존 할일',
         category: '할일',
@@ -136,14 +174,16 @@ void main() {
         location: '도서관',
         allDay: false,
       );
+      final api = _AppApi()..events = [event];
       final controller = CalendarController(
-        appApi: _AppApi(),
-        session: CalendarSession(),
+        appApi: api,
+        session: CalendarSession()..setToken('test-token'),
         googleAuth: _Auth(),
         googleApi: _GoogleApi(),
-        sampleEvents: (_) => [event],
+        appOnlyWriter: _Writer(api),
       );
       addTearDown(controller.dispose);
+      await controller.refreshApp();
       final notifications = NotificationService(_NotificationStorage());
       addTearDown(notifications.dispose);
       await tester.pumpWidget(
