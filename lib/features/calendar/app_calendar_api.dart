@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../auth/iclass_sync_cache.dart';
 import 'calendar_event.dart';
 
 class CalendarUnavailable implements Exception {
@@ -29,33 +30,35 @@ class HttpAppCalendarApi implements AppCalendarApi {
     required this.baseUrl,
     required this.session,
     http.Client? client,
-  }) : _client = client ?? http.Client();
+    IClassSyncCache? syncCache,
+  }) : _client = client ?? http.Client(),
+       _syncCache =
+           syncCache ??
+           (client == null
+               ? IClassSyncCache.instance
+               : IClassSyncCache(client: client));
 
   final Uri? baseUrl;
   final CalendarSession session;
+  final IClassSyncCache _syncCache;
   final http.Client _client;
 
   Future<List<CalendarEvent>> fetchCourseDeadlines() async {
     final base = baseUrl;
     final token = session.token;
     if (base == null || token == null) return [];
-    final response = await _client
-        .get(
-          base.resolve('api/v1/course-deadlines'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != 200) {
-      throw StateError('Course deadlines HTTP ${response.statusCode}');
-    }
-    final body =
-        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    final result = await _syncCache.fetchResource(
+      baseUrl: base,
+      token: token,
+      key: 'course-deadlines',
+    );
+    final body = result.body;
     if (!const {'ready', 'partial', 'stale'}.contains(body['status'])) {
       throw const CalendarUnavailable();
     }
     return [
       for (final item in body['items'] as List<dynamic>)
-        if (_parseCourseDeadline(item) case final event?) event,
+        ?_parseCourseDeadline(item),
     ];
   }
 

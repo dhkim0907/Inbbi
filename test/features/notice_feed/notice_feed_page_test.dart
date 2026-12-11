@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:inbbi/features/notice_feed/notice_feed_api.dart';
 import 'package:inbbi/core/theme/app_theme.dart';
 import 'package:inbbi/features/notice_feed/notice_feed_page.dart';
@@ -26,6 +28,26 @@ NoticeFeedApi _noticeApi({bool Function()? customUnavailable}) => NoticeFeedApi(
   Uri.parse('https://inbbi.test/'),
   clock: () => DateTime.utc(2026, 12, 9),
   client: MockClient((request) async {
+    if (request.url.path == '/api/v1/iclass/sync-manifest') {
+      if (request.headers['If-None-Match'] == '"notice-manifest"') {
+        return http.Response('', 304, headers: {'etag': '"notice-manifest"'});
+      }
+      return http.Response(
+        jsonEncode({
+          'cacheScope': 'notice-test-scope',
+          'resources': {
+            'course-notices': {
+              'path': '/api/v1/course-notices',
+              'revision': 'notice-revision',
+              'status': 'ready',
+              'collectedAt': '2026-12-09T00:00:00Z',
+            },
+          },
+        }),
+        200,
+        headers: {'etag': '"notice-manifest"'},
+      );
+    }
     if (request.url.path == '/api/v1/notices/custom') {
       expect(request.method, 'POST');
       final input = jsonDecode(request.body) as Map<String, dynamic>;
@@ -82,13 +104,17 @@ NoticeFeedApi _noticeApi({bool Function()? customUnavailable}) => NoticeFeedApi(
         ],
       }),
       200,
-      headers: {'content-type': 'application/json; charset=utf-8'},
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        if (courseNotice) 'x-iclass-revision': 'notice-revision',
+      },
     );
   }),
 );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   setUpAll(loadReviewFonts);
   test('공개 공지와 강의 공지를 같은 I-Class 분류로 가져온다', () async {
     final feed = await _noticeApi().fetch(accessToken: 'test-token');
@@ -217,7 +243,24 @@ void main() {
         '학사일정',
       );
       await tester.pump();
-      expect(find.text('공식 학사일정 안내'), findsOneWidget);
+      final notice = find.text('공식 학사일정 안내');
+      expect(notice, findsOneWidget);
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final launchRequests = <MethodCall>[];
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        launchRequests.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+      await tester.tap(notice);
+      await tester.pumpAndSettle();
+      expect(launchRequests.single.method, 'launch');
+      expect(
+        launchRequests.single.arguments['url'],
+        'https://www.inha.ac.kr/school',
+      );
+      expect(launchRequests.single.arguments['useWebView'], isFalse);
       await tester.enterText(find.byKey(const ValueKey('notice-search')), '');
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('notice-filter:all')));

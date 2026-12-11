@@ -175,7 +175,7 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
                 '강의 관리',
                 style: AppTextStyles.heading1.copyWith(fontSize: 28),
               ),
-              const NotificationBellButton(),
+              NotificationBellButton.outlined(),
             ],
           ),
           const SizedBox(height: 4),
@@ -222,8 +222,6 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
               ),
               Row(
                 children: [
-                  const NotificationBellButton(),
-                  const SizedBox(width: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -252,6 +250,8 @@ class _CourseManagementPageState extends State<CourseManagementPage> {
                       },
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  NotificationBellButton.outlined(),
                 ],
               ),
             ],

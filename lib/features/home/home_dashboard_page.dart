@@ -120,7 +120,7 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                 name == null ? '안녕하세요' : '안녕하세요, ${name}님',
                 style: AppTextStyles.heading1.copyWith(fontSize: 24),
               ),
-              const NotificationBellButton(),
+              NotificationBellButton.outlined(),
             ],
           ),
           const SizedBox(height: 4),
@@ -278,8 +278,6 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
               ),
               Row(
                 children: [
-                  const NotificationBellButton(),
-                  const SizedBox(width: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -299,41 +297,46 @@ class _HomeDashboardPageState extends State<HomeDashboardPage> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  NotificationBellButton.outlined(),
                 ],
               ),
             ],
           ),
           const SizedBox(height: 28),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _StatCard(
-                  label: '오늘 해야 할 일',
-                  value: '${tasks.dueToday}개',
-                  valueColor: _brandColor,
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _StatCard(
+                    label: '오늘 해야 할 일',
+                    value: '${tasks.dueToday}개',
+                    valueColor: _brandColor,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 20),
-              Expanded(
-                child: _StatCard(
-                  label: '이번 주 진행률',
-                  value: tasks.progressLabel,
-                  valueColor: const Color(0xFF16A34A),
-                  details: _OverallProgressDetails(progress: tasks.progress),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: _StatCard(
+                    label: '이번 주 진행률',
+                    value: tasks.progressLabel,
+                    valueColor: const Color(0xFF16A34A),
+                    details: _OverallProgressDetails(progress: tasks.progress),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 20),
-              Expanded(
-                child: _StatCard(
-                  label: '동기화 상태',
-                  value: calendar.appLoading || calendar.courseDeadlinesLoading
-                      ? '조회 중'
-                      : calendarStatus,
-                  valueColor: const Color(0xFFD97706),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: _StatCard(
+                    label: '동기화 상태',
+                    value:
+                        calendar.appLoading || calendar.courseDeadlinesLoading
+                        ? '조회 중'
+                        : calendarStatus,
+                    valueColor: const Color(0xFFD97706),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 24),
           Expanded(

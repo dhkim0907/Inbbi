@@ -182,7 +182,6 @@ class _CalendarPageState extends State<CalendarPage> {
         .toList();
     final mobile = AppBreakpoints.of(context) == ScreenSize.mobile;
     return BaseView(
-      maxWidth: mobile ? 430 : 1500,
       backgroundColor: CalendarDesign.background,
       floatingActionButton: Padding(
         padding: EdgeInsets.only(
@@ -210,6 +209,7 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 
   Widget _header({required bool mobile}) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Expanded(
         child: Column(
@@ -237,14 +237,7 @@ class _CalendarPageState extends State<CalendarPage> {
           ],
         ),
       ),
-      SizedBox(
-        width: mobile ? 41 : 43,
-        height: mobile ? 42 : 44,
-        child: const NotificationBellButton(
-          backgroundColor: CalendarDesign.brand,
-          icon: CalendarDesignIcon('bell'),
-        ),
-      ),
+      NotificationBellButton.outlined(),
     ],
   );
 
@@ -470,7 +463,7 @@ class _CalendarPageState extends State<CalendarPage> {
 
   Widget _mobile(CalendarController controller, List<CalendarEvent> events) =>
       SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 32, 20, 136),
+        padding: const EdgeInsets.fromLTRB(20, 24, 20, 136),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -871,7 +864,7 @@ class _CalendarPageState extends State<CalendarPage> {
 
   Widget _desktop(CalendarController controller, List<CalendarEvent> events) =>
       SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(57.6, 46, 57.6, 40),
+        padding: const EdgeInsets.fromLTRB(40, 32, 40, 40),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

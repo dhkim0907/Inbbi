@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 // The in-memory platform is only used by this widget test.
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -179,6 +180,7 @@ class _OneClickAuth extends _Auth {
 
 void main() {
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     final preferences = SharedPreferencesAsyncPlatform.instance;
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -1061,6 +1063,23 @@ void main() {
       baseUrl: Uri.parse('https://inbbi.test/'),
       session: session,
       client: MockClient((request) async {
+        if (request.url.path == '/api/v1/iclass/sync-manifest') {
+          return http.Response(
+            jsonEncode({
+              'cacheScope': 'calendar-test-scope',
+              'resources': {
+                'course-deadlines': {
+                  'path': '/api/v1/course-deadlines',
+                  'revision': 'deadline-revision',
+                  'status': 'ready',
+                  'collectedAt': '2026-09-20T00:00:00Z',
+                },
+              },
+            }),
+            200,
+            headers: {'etag': '"calendar-manifest"'},
+          );
+        }
         expect(request.url.path, '/api/v1/course-deadlines');
         expect(request.headers['Authorization'], 'Bearer app-token');
         return http.Response(
@@ -1076,7 +1095,10 @@ void main() {
             ],
           }),
           200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'x-iclass-revision': 'deadline-revision',
+          },
         );
       }),
     );

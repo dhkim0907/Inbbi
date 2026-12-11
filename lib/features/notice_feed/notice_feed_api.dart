@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../auth/iclass_sync_cache.dart';
 import 'notice_sources.dart';
 
 class NoticeItem {
@@ -70,7 +71,7 @@ class NoticeDateWindow {
   bool includes(NoticeItem item) {
     final publishedOn = item.publishedOn;
     if (publishedOn == null || publishedOn.length != 10) return false;
-    final date = DateTime.tryParse(publishedOn + 'T00:00:00Z');
+    final date = DateTime.tryParse('${publishedOn}T00:00:00Z');
     return date != null &&
         date.toIso8601String().startsWith(publishedOn) &&
         !date.isBefore(start) &&
@@ -81,11 +82,15 @@ class NoticeDateWindow {
 class NoticeFeedApi {
   NoticeFeedApi(this.baseUrl, {http.Client? client, DateTime Function()? clock})
     : _client = client,
-      _clock = clock ?? DateTime.now;
+      _clock = clock ?? DateTime.now,
+      _syncCache = client == null
+          ? IClassSyncCache.instance
+          : IClassSyncCache(client: client);
 
   final Uri baseUrl;
   final http.Client? _client;
   final DateTime Function() _clock;
+  final IClassSyncCache _syncCache;
 
   NoticeDateWindow get dateWindow => NoticeDateWindow(_clock());
 
@@ -177,15 +182,14 @@ class NoticeFeedApi {
     Map<String, String>? headers,
   }) async {
     try {
-      final response =
-          await (_client?.get(uri, headers: headers) ??
-                  http.get(uri, headers: headers))
-              .timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200) {
-        return const NoticeFeed([], unavailable: true);
-      }
-      final body =
-          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final token = headers?['Authorization']?.replaceFirst('Bearer ', '');
+      final body = uri.path.endsWith('/course-notices') && token != null
+          ? (await _syncCache.fetchResource(
+              baseUrl: baseUrl,
+              token: token,
+              key: 'course-notices',
+            )).body
+          : await _fetchJson(uri, headers);
       final status = body['status'];
       return NoticeFeed(
         [
@@ -198,6 +202,20 @@ class NoticeFeedApi {
     } catch (_) {
       return const NoticeFeed([], unavailable: true);
     }
+  }
+
+  Future<Map<String, dynamic>> _fetchJson(
+    Uri uri,
+    Map<String, String>? headers,
+  ) async {
+    final response =
+        await (_client?.get(uri, headers: headers) ??
+                http.get(uri, headers: headers))
+            .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw StateError('Notice feed HTTP ${response.statusCode}');
+    }
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
   }
 
   NoticeItem? _parse(Object? raw, String sourceId, String badge) {

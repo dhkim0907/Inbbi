@@ -1,8 +1,6 @@
-import 'dart:async';
-import 'dart:convert';
-
 import 'package:http/http.dart' as http;
 
+import '../auth/iclass_sync_cache.dart';
 import 'course_progress_api.dart';
 
 class Course {
@@ -20,9 +18,15 @@ class CourseList {
 }
 
 class CourseApi {
-  const CourseApi(this.baseUrl);
+  CourseApi(this.baseUrl, {IClassSyncCache? syncCache, http.Client? client})
+    : _syncCache =
+          syncCache ??
+          (client == null
+              ? IClassSyncCache.instance
+              : IClassSyncCache(client: client));
 
   final Uri baseUrl;
+  final IClassSyncCache _syncCache;
 
   Future<CourseList> fetch(String token) async {
     final (body, progress) = await (
@@ -50,22 +54,21 @@ class CourseApi {
 
   Future<CourseProgress?> _fetchProgress(String token) async {
     try {
-      return await CourseProgressApi(baseUrl).fetch(token);
+      return await CourseProgressApi(
+        baseUrl,
+        syncCache: _syncCache,
+      ).fetch(token);
     } catch (_) {
       return null;
     }
   }
 
   Future<Map<String, dynamic>> _fetchList(String token) async {
-    final response = await http
-        .get(
-          baseUrl.resolve('api/v1/courses'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != 200) {
-      throw StateError('Courses HTTP ${response.statusCode}');
-    }
-    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    final result = await _syncCache.fetchResource(
+      baseUrl: baseUrl,
+      token: token,
+      key: 'courses',
+    );
+    return result.body;
   }
 }

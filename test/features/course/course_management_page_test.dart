@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:inbbi/features/auth/auth_scope.dart';
 import 'package:inbbi/features/auth/auth_session_service.dart';
 import 'package:inbbi/features/auth/learning_profile.dart';
@@ -31,6 +32,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
       final notifications = NotificationService(MemoryStorage());
       addTearDown(notifications.dispose);
       final session = _TestSession();
@@ -62,8 +64,31 @@ void main() {
         () => MockClient((request) async {
           expect(request.method, 'GET');
           expect(request.headers['Authorization'], 'Bearer test-token');
+          if (request.url.path == '/api/v1/iclass/sync-manifest') {
+            return http.Response(
+              jsonEncode({
+                'cacheScope': 'course-test-scope',
+                'resources': {
+                  'course-progress': {
+                    'path': '/api/v1/course-progress?weekStart=2026-12-07',
+                    'revision': 'course-progress-revision',
+                    'status': 'ready',
+                    'collectedAt': '2026-12-09T00:00:00Z',
+                  },
+                  'courses': {
+                    'path': '/api/v1/courses',
+                    'revision': 'courses-revision',
+                    'status': 'ready',
+                    'collectedAt': '2026-12-09T00:00:00Z',
+                  },
+                },
+              }),
+              200,
+              headers: {'etag': '"course-manifest"'},
+            );
+          }
           if (request.url.path == '/api/v1/course-progress') {
-            expect(request.url.query, isEmpty);
+            expect(request.url.queryParameters['weekStart'], '2026-12-07');
             return http.Response(
               jsonEncode({
                 'thisWeek': {
@@ -80,6 +105,7 @@ void main() {
                 },
               }),
               200,
+              headers: {'x-iclass-revision': 'course-progress-revision'},
             );
           }
           expect(request.url.path, '/api/v1/courses');
@@ -96,6 +122,7 @@ void main() {
               }),
             ),
             200,
+            headers: {'x-iclass-revision': 'courses-revision'},
           );
         }),
       );
@@ -103,6 +130,7 @@ void main() {
   }
 
   testWidgets('정상 응답의 빈 목록은 진행률 미확인과 구분한다', (tester) async {
+    SharedPreferences.setMockInitialValues({});
     final notifications = NotificationService(MemoryStorage());
     addTearDown(notifications.dispose);
     await http.runWithClient(
@@ -121,9 +149,43 @@ void main() {
         expect(find.text('표시할 강의가 없어요.'), findsOneWidget);
         expect(find.text('진행률 미확인'), findsNothing);
       },
-      () => MockClient(
-        (_) async => http.Response('{"status":"ready","items":[]}', 200),
-      ),
+      () => MockClient((request) async {
+        if (request.url.path == '/api/v1/iclass/sync-manifest') {
+          return http.Response(
+            jsonEncode({
+              'cacheScope': 'empty-course-test-scope',
+              'resources': {
+                'courses': {
+                  'path': '/api/v1/courses',
+                  'revision': 'empty-courses-revision',
+                  'status': 'ready',
+                  'collectedAt': '2026-12-09T00:00:00Z',
+                },
+                'course-progress': {
+                  'path': '/api/v1/course-progress?weekStart=2026-12-07',
+                  'revision': 'empty-progress-revision',
+                  'status': 'ready',
+                  'collectedAt': '2026-12-09T00:00:00Z',
+                },
+              },
+            }),
+            200,
+            headers: {'etag': '"empty-course-manifest"'},
+          );
+        }
+        if (request.url.path == '/api/v1/courses') {
+          return http.Response(
+            '{"status":"ready","items":[]}',
+            200,
+            headers: {'x-iclass-revision': 'empty-courses-revision'},
+          );
+        }
+        return http.Response(
+          '{"thisWeek":{}}',
+          200,
+          headers: {'x-iclass-revision': 'empty-progress-revision'},
+        );
+      }),
     );
   });
 }

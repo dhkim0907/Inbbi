@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'firebase_session_link.dart';
+import 'iclass_sync_cache.dart';
 import 'learning_profile.dart';
 import 'refresh_token_store.dart';
 import 'test_auth_api.dart';
@@ -12,7 +13,9 @@ class AuthSessionService {
     RefreshTokenStore? store,
     this.firebase,
   }) : _api = api ?? (baseUrl == null ? null : TestAuthApi(baseUrl)),
-       _store = store ?? createRefreshTokenStore();
+       _store = store ?? createRefreshTokenStore() {
+    IClassSyncCache.instance.onUnauthorized = _handleUnauthorized;
+  }
 
   final Uri? baseUrl;
   final TestAuthApi? _api;
@@ -53,6 +56,13 @@ class AuthSessionService {
     }
   }
 
+  Future<void> _handleUnauthorized() => _serialize(() async {
+    accessToken = null;
+    _expiresAt = null;
+    await _store.clear();
+    await _unlinkFirebase();
+  });
+
   Future<String?> login(String loginId, String password) =>
       _serialize(() async {
         final api = _api;
@@ -61,6 +71,7 @@ class AuthSessionService {
           return null;
         }
         final tokens = await api.login(loginId, password);
+        await IClassSyncCache.instance.clear();
         if (tokens.refreshToken != null) {
           await _store.write(tokens.refreshToken!);
         }
@@ -81,6 +92,7 @@ class AuthSessionService {
     if (api == null) return null;
     final saved = await _store.read();
     if (!kIsWeb && saved == null) {
+      await IClassSyncCache.instance.clear();
       await _unlinkFirebase();
       return null;
     }
@@ -95,6 +107,7 @@ class AuthSessionService {
       return tokens.accessToken;
     } on AuthException {
       await _store.clear();
+      await IClassSyncCache.instance.clear();
       accessToken = null;
       _expiresAt = null;
       await _unlinkFirebase();
@@ -136,7 +149,11 @@ class AuthSessionService {
       try {
         await _store.clear();
       } finally {
-        await _unlinkFirebase();
+        try {
+          await IClassSyncCache.instance.clear();
+        } finally {
+          await _unlinkFirebase();
+        }
       }
     }
   });

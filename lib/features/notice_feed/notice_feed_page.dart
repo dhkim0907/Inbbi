@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/base_view.dart';
@@ -280,7 +281,6 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
             notices.isEmpty ? '공지를 불러오지 못했어요.' : '일부 공지를 불러오지 못했어요.',
           null when _selected == 'all' && _customErrors.isNotEmpty =>
             '일부 추가 게시판을 불러오지 못했어요.',
-          null when feed?.stale == true => '이전에 수집한 공지가 포함되어 있어요.',
           _ => null,
         };
         return BaseView(
@@ -315,15 +315,16 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
     bool searching,
   ) => SingleChildScrollView(
     padding: EdgeInsets.fromLTRB(
-      desktop ? 60 : 20,
-      desktop ? 46 : 36,
-      desktop ? 60 : 20,
+      desktop ? 40 : 20,
+      desktop ? 32 : 24,
+      desktop ? 40 : 20,
       36,
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               child: Column(
@@ -347,16 +348,7 @@ class _NoticeFeedPageState extends State<NoticeFeedPage> {
                 ],
               ),
             ),
-            NotificationBellButton(
-              backgroundColor: noticeBrand,
-              icon: SizedBox.square(
-                dimension: 19,
-                child: SvgPicture.asset(
-                  'assets/icons/notice/bell.svg',
-                  excludeFromSemantics: true,
-                ),
-              ),
-            ),
+            NotificationBellButton.outlined(),
           ],
         ),
         const SizedBox(height: 25),
@@ -518,49 +510,84 @@ class _NoticeCard extends StatelessWidget {
   final Color color;
   final String? badge;
   @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
+  Widget build(BuildContext context) {
+    final uri = Uri.tryParse(notice.url.trim());
+    final canOpen =
+        uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+
+    return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(17),
-      border: Border.all(color: noticeBorder),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: .094),
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Text(
-            badge ?? notice.badge,
-            style: TextStyle(
-              fontSize: 11,
-              height: 1.1,
-              fontWeight: FontWeight.bold,
-              color: color,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(17),
+        side: const BorderSide(color: noticeBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: canOpen ? () => _openOriginal(context, uri) : null,
+        child: SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.all(19),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: .094),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    badge ?? notice.badge,
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.1,
+                      fontWeight: FontWeight.bold,
+                      color: color,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 11),
+                Text(
+                  notice.title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    height: 1.6,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF282F38),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  [badge ?? notice.badge, ?notice.publishedOn].join(' · '),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 1.6,
+                    color: noticeMuted,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
-        const SizedBox(height: 11),
-        Text(
-          notice.title,
-          style: const TextStyle(
-            fontSize: 15,
-            height: 1.6,
-            fontWeight: FontWeight.w700,
-            color: Color(0xFF282F38),
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          [badge ?? notice.badge, ?notice.publishedOn].join(' · '),
-          style: const TextStyle(fontSize: 12, height: 1.6, color: noticeMuted),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
+
+  Future<void> _openOriginal(BuildContext context, Uri uri) async {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } on Exception {
+      // Report platform launch failures in the same way as a false result.
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('공지 원문을 열 수 없어요.')));
+  }
 }

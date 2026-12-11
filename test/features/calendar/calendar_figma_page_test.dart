@@ -235,6 +235,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      if (width < 840) {
+        final monthCard = find.byKey(const ValueKey('calendar-month-card'));
+        expect(tester.getTopLeft(monthCard).dx, 20);
+        expect(tester.getSize(monthCard).width, width - 40);
+      }
       if ([390.0, 1207.0].contains(width)) {
         await captureReview(tester, boundary, 'calendar-${width.toInt()}');
       }

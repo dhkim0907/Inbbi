@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 // The in-memory platform is only used by this widget test.
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -13,6 +14,10 @@ import 'package:inbbi/features/auth/test_auth_api.dart';
 import 'package:inbbi/features/auth/auth_session_service.dart';
 import 'package:inbbi/features/auth/refresh_token_store.dart';
 import 'package:inbbi/core/app_routes.dart';
+import 'package:inbbi/core/widgets/app_bottom_nav_bar.dart';
+import 'package:inbbi/core/widgets/app_navigation_rail.dart';
+import 'package:inbbi/core/widgets/main_tab_shell.dart';
+import 'package:inbbi/core/widgets/notification_bell_button.dart';
 import 'package:inbbi/features/auth/auth_scope.dart';
 import 'package:inbbi/features/auth/login_page.dart';
 import 'package:inbbi/features/calendar/app_calendar_api.dart';
@@ -97,6 +102,7 @@ void main() {
           InMemorySharedPreferencesAsync.empty();
       addTearDown(() => SharedPreferencesAsyncPlatform.instance = preferences);
       final baseUrl = Uri.parse('https://inbbi.test/');
+      SharedPreferences.setMockInitialValues({});
       final auth = AuthSessionService(
         baseUrl: baseUrl,
         store: MemoryRefreshTokenStore(),
@@ -109,12 +115,32 @@ void main() {
                 200,
               );
             }
+            if (request.url.path == '/api/v1/iclass/sync-manifest') {
+              return http.Response(
+                jsonEncode({
+                  'cacheScope': 'profile-test-scope',
+                  'resources': {
+                    'learning-profile': {
+                      'path': '/api/v1/learning-profile',
+                      'revision': 'profile-revision',
+                      'status': 'ready',
+                      'collectedAt': '2026-12-09T00:00:00Z',
+                    },
+                  },
+                }),
+                200,
+                headers: {'etag': '"profile-manifest"'},
+              );
+            }
             expect(request.url.path, '/api/v1/learning-profile');
             expect(request.headers['Authorization'], 'Bearer app-token');
             return http.Response(
               '{"displayName":"김도현","department":"컴퓨터공학과","grade":3}',
               200,
-              headers: {'content-type': 'application/json; charset=utf-8'},
+              headers: {
+                'content-type': 'application/json; charset=utf-8',
+                'x-iclass-revision': 'profile-revision',
+              },
             );
           }),
         ),
@@ -179,13 +205,49 @@ void main() {
             expect(find.text('안녕하세요, 도현님'), findsOneWidget);
           }
           expect(find.text('이번 주 진행률'), findsOneWidget);
+          if (width == 1280) {
+            Rect cardBounds(String label) => tester.getRect(
+              find
+                  .ancestor(
+                    of: find.text(label),
+                    matching: find.byType(Container),
+                  )
+                  .first,
+            );
+
+            final progressCard = cardBounds('이번 주 진행률');
+            for (final label in ['오늘 해야 할 일', '동기화 상태']) {
+              final card = cardBounds(label);
+              expect(card.top, progressCard.top);
+              expect(card.bottom, progressCard.bottom);
+            }
+          }
           expect(find.text('65%'), findsOneWidget);
           expect(find.text('전체 강의 이수율 0%'), findsOneWidget);
           expect(find.text('전체 과제 제출률 —'), findsOneWidget);
           expect(tester.takeException(), isNull);
         },
         () => MockClient((request) async {
-          expect(request.url, baseUrl.resolve('api/v1/course-progress'));
+          if (request.url.path == '/api/v1/iclass/sync-manifest') {
+            expect(request.headers['Authorization'], 'Bearer app-token');
+            return http.Response(
+              jsonEncode({
+                'cacheScope': 'progress-test-scope',
+                'resources': {
+                  'course-progress': {
+                    'path': '/api/v1/course-progress?weekStart=2026-12-07',
+                    'revision': 'progress-revision',
+                    'status': 'ready',
+                    'collectedAt': '2026-12-09T00:00:00Z',
+                  },
+                },
+              }),
+              200,
+              headers: {'etag': '"progress-manifest"'},
+            );
+          }
+          expect(request.url.path, '/api/v1/course-progress');
+          expect(request.url.queryParameters['weekStart'], '2026-12-07');
           expect(request.headers['Authorization'], 'Bearer app-token');
           return http.Response(
             '{"overall":{"lectures":{"ratio":0.0},"assignments":{"ratio":null}},'
@@ -194,8 +256,55 @@ void main() {
             '"assignments":{"completed":1,"pending":4,"ratio":0.2}'
             '}}',
             200,
+            headers: {'x-iclass-revision': 'progress-revision'},
           );
         }),
+      );
+
+      await notifications.initialize();
+      await tester.pumpWidget(
+        CalendarScope(
+          controller: calendar,
+          child: NotificationScope(
+            service: notifications,
+            child: const MaterialApp(home: MainTabShell()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bell = find.byType(NotificationBellButton);
+      final homeBounds = tester.getRect(bell);
+      final homeColor = tester
+          .widget<NotificationBellButton>(bell)
+          .backgroundColor;
+      final mobile = width == 390;
+      final navigation = find.byType(
+        mobile ? AppBottomNavBar : AppNavigationRail,
+      );
+      for (final tab in [
+        '캘린더',
+        '공지',
+        mobile ? '강의' : '강의 관리',
+        mobile ? '마이' : '설정',
+      ]) {
+        await tester.tap(
+          find.descendant(of: navigation, matching: find.text(tab)),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getRect(bell), homeBounds, reason: tab);
+        expect(
+          tester.widget<NotificationBellButton>(bell).backgroundColor,
+          homeColor,
+          reason: tab,
+        );
+      }
+      await tester.tap(bell);
+      await tester.pumpAndSettle();
+      expect(find.text('알림'), findsNWidgets(mobile ? 1 : 2));
+      expect(tester.getRect(bell), homeBounds);
+      expect(
+        tester.widget<NotificationBellButton>(bell).backgroundColor,
+        homeColor,
       );
     });
   }

@@ -12,7 +12,7 @@ import 'package:inbbi/features/notification/push/push_gateway.dart';
 import 'package:inbbi/features/notification/push/push_payload.dart';
 import 'package:inbbi/features/notification/push/push_service.dart';
 import 'package:inbbi/features/notification/push/push_scope.dart';
-import 'package:inbbi/features/notification/push/push_settings_card.dart';
+import 'package:inbbi/features/settings/settings_page.dart';
 import 'package:inbbi/features/notification/notification_service.dart';
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -226,14 +226,30 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await service.initialize();
+      final calendarSession = CalendarSession();
+      final calendar = CalendarController(
+        appApi: HttpAppCalendarApi(baseUrl: null, session: calendarSession),
+        session: calendarSession,
+        googleAuth: GoogleSignInCalendarAuth(),
+        googleApi: HttpGoogleCalendarApi(),
+      );
+      addTearDown(calendar.dispose);
       await tester.pumpWidget(
-        PushScope(
-          service: service,
-          child: const MaterialApp(home: Scaffold(body: PushSettingsCard())),
+        CalendarScope(
+          controller: calendar,
+          child: NotificationScope(
+            service: notifications,
+            child: PushScope(
+              service: service,
+              child: const MaterialApp(home: SettingsPage()),
+            ),
+          ),
         ),
       );
-      expect(find.text('앱 외부 알림'), findsOneWidget);
-      await tester.tap(find.byType(Switch));
+      final externalAlerts = find.widgetWithText(SwitchListTile, '앱 외부 알림');
+      expect(tester.widget<SwitchListTile>(externalAlerts).value, false);
+      await tester.ensureVisible(externalAlerts);
+      await tester.tap(externalAlerts);
       await tester.pumpAndSettle(
         const Duration(milliseconds: 100),
         EnginePhase.sendSemanticsUpdate,

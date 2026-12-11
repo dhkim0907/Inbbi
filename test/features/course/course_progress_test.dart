@@ -1,24 +1,44 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:inbbi/features/auth/iclass_sync_cache.dart';
 import 'package:inbbi/features/course/course_progress_api.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('선택한 주의 강의 진행률과 강좌별 0%를 읽는다', () async {
-    final api = CourseProgressApi(Uri.parse('https://inbbi.test/'));
-    await http.runWithClient(
-      () async {
-        final progress = await api.fetch('app-token', weekStart: '2026-09-28');
-        expect(progress.weeklyRatio, 0.8);
-        expect(progress.weeklyLecturesByCourse, {'76140': 1.0, '76898': 0.0});
-      },
-      () => MockClient((request) async {
+    SharedPreferences.setMockInitialValues({});
+    final api = CourseProgressApi(
+      Uri.parse('https://inbbi.test/'),
+      client: MockClient((request) async {
+        expect(request.headers['Authorization'], 'Bearer app-token');
+        if (request.url.path.endsWith('/sync-manifest')) {
+          expect(request.url.queryParameters['weekStart'], '2026-09-28');
+          return http.Response(
+            jsonEncode({
+              'cacheScope': 'scope-a',
+              'resources': {
+                'course-progress': {
+                  'path': '/api/v1/course-progress?weekStart=2026-09-28',
+                  'revision': 'rev-progress',
+                  'status': 'ready',
+                  'collectedAt': '2026-09-29T00:00:00Z',
+                },
+              },
+            }),
+            200,
+            headers: {'etag': '"manifest"'},
+          );
+        }
         expect(
           request.url.toString(),
           'https://inbbi.test/api/v1/course-progress?weekStart=2026-09-28',
         );
-        expect(request.headers['Authorization'], 'Bearer app-token');
-        return http.Response('''
+        return http.Response(
+          '''
 {
   "status": "ready",
   "sourceStatus": {"assignments": "ready", "lectures": "ready"},
@@ -37,9 +57,15 @@ void main() {
     ]
   }
 }
-''', 200);
+''',
+          200,
+          headers: {'x-iclass-revision': 'rev-progress'},
+        );
       }),
     );
+    final progress = await api.fetch('app-token', weekStart: '2026-09-28');
+    expect(progress.weeklyRatio, 0.8);
+    expect(progress.weeklyLecturesByCourse, {'76140': 1.0, '76898': 0.0});
   });
 
   test('이번 주 강의와 과제의 확인된 건수로 진행률을 계산한다', () {

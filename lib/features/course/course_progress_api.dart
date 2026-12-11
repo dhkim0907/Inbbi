@@ -1,6 +1,6 @@
-import 'dart:convert';
-
 import 'package:http/http.dart' as http;
+
+import '../auth/iclass_sync_cache.dart';
 
 class CourseProgress {
   CourseProgress.fromJson(Map<String, dynamic> json)
@@ -55,23 +55,26 @@ class _ProgressCount {
 }
 
 class CourseProgressApi {
-  const CourseProgressApi(this.baseUrl);
+  CourseProgressApi(
+    this.baseUrl, {
+    IClassSyncCache? syncCache,
+    http.Client? client,
+  }) : _syncCache =
+           syncCache ??
+           (client == null
+               ? IClassSyncCache.instance
+               : IClassSyncCache(client: client));
 
   final Uri baseUrl;
+  final IClassSyncCache _syncCache;
 
   Future<CourseProgress> fetch(String token, {String? weekStart}) async {
-    final endpoint = baseUrl.resolve('api/v1/course-progress');
-    final uri = weekStart == null
-        ? endpoint
-        : endpoint.replace(queryParameters: {'weekStart': weekStart});
-    final response = await http
-        .get(uri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != 200) {
-      throw StateError('Course progress HTTP ${response.statusCode}');
-    }
-    final body =
-        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-    return CourseProgress.fromJson(body);
+    final result = await _syncCache.fetchResource(
+      baseUrl: baseUrl,
+      token: token,
+      key: 'course-progress',
+      weekStart: weekStart,
+    );
+    return CourseProgress.fromJson(result.body);
   }
 }

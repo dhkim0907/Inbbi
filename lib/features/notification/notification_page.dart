@@ -20,11 +20,11 @@ class _NotificationPageState extends State<NotificationPage> {
 
   @override
   Widget build(BuildContext context) => BaseView(
-    mobileBuilder: (context) => _body(context, 20),
-    desktopBuilder: (context) => _body(context, 32),
+    mobileBuilder: (context) => _body(context, 20, mobile: true),
+    desktopBuilder: (context) => _body(context, 32, mobile: false),
   );
 
-  Widget _body(BuildContext context, double padding) {
+  Widget _body(BuildContext context, double padding, {required bool mobile}) {
     final service = NotificationScope.of(context);
     final items = service.items
         .where(
@@ -36,14 +36,16 @@ class _NotificationPageState extends State<NotificationPage> {
     return Column(
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(padding, 24, padding, 12),
+          padding: mobile
+              ? const EdgeInsets.fromLTRB(20, 24, 20, 12)
+              : const EdgeInsets.fromLTRB(40, 32, 40, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
                   Expanded(child: Text('알림', style: AppTextStyles.heading1)),
-                  const NotificationBellButton(),
+                  NotificationBellButton.outlined(),
                 ],
               ),
               const SizedBox(height: 8),

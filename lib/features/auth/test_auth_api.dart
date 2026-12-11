@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'auth_http_client.dart';
+import 'iclass_sync_cache.dart';
 import 'learning_profile.dart';
 
 class AuthTokens {
@@ -18,24 +19,31 @@ class AuthTokens {
 }
 
 class TestAuthApi {
-  TestAuthApi(this.baseUrl, {http.Client? client})
-    : _client = client ?? authHttpClient();
+  TestAuthApi(this.baseUrl, {http.Client? client, IClassSyncCache? syncCache})
+    : _client = client ?? authHttpClient(),
+      _syncCache =
+          syncCache ??
+          (client == null
+              ? IClassSyncCache.instance
+              : IClassSyncCache(client: client));
 
   final Uri baseUrl;
   final http.Client _client;
+  final IClassSyncCache _syncCache;
 
   Future<LearningProfile?> fetchProfile(String accessToken) async {
-    final response = await _client
-        .get(
-          baseUrl.resolve('api/v1/learning-profile'),
-          headers: {'Authorization': 'Bearer $accessToken'},
-        )
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != 200) {
+    try {
+      final result = await _syncCache.fetchResource(
+        baseUrl: baseUrl,
+        token: accessToken,
+        key: 'learning-profile',
+      );
+      return LearningProfile.fromJson(result.body);
+    } on IClassSyncAuthRequired {
+      rethrow;
+    } catch (_) {
       throw const AuthException('프로필을 불러오지 못했어요.');
     }
-    final data = jsonDecode(utf8.decode(response.bodyBytes));
-    return data is Map<String, dynamic> ? LearningProfile.fromJson(data) : null;
   }
 
   Future<AuthTokens> login(String loginId, String password) async {

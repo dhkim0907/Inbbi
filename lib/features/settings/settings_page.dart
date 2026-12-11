@@ -11,6 +11,7 @@ import '../auth/auth_session_service.dart';
 import '../auth/learning_profile.dart';
 import '../calendar/calendar_scope.dart';
 import '../notification/push/push_scope.dart';
+import '../notification/push/push_settings_card.dart';
 import '../notification/realtime/realtime_scope.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -256,7 +257,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 '마이 / 설정',
                 style: AppTextStyles.heading1.copyWith(fontSize: 28),
               ),
-              const NotificationBellButton(),
+              NotificationBellButton.outlined(),
             ],
           ),
           const SizedBox(height: 4),
@@ -306,8 +307,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 Row(
                   children: [
-                    const NotificationBellButton(),
-                    const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
@@ -329,6 +328,8 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 12),
+                    NotificationBellButton.outlined(),
                   ],
                 ),
               ],
@@ -522,6 +523,7 @@ class _SettingsPageState extends State<SettingsPage> {
         onTap: () =>
             setState(() => _dueDateAlertEnabled = !_dueDateAlertEnabled),
       ),
+      const PushSettingsCard(),
       _buildActionRow(label: '로그인 해제', onTap: _handleAutoLoginReset),
     ];
   }
